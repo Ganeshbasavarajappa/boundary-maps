@@ -16,6 +16,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+os.environ.setdefault("OGR_GEOJSON_MAX_OBJ_SIZE", "0")  # some sea zones are single GeoJSON features over GDAL's 200 MB default
 import geopandas as gpd
 import pandas as pd
 import shapely
@@ -50,12 +51,17 @@ POLICE = {  # state -> (release asset, police-station name column); polygons pub
 }
 # Marine Regions Maritime Boundaries v12 (Flanders Marine Institute, CC BY 4.0), read from its WFS
 MR_WFS = "https://geo.vliz.be/geoserver/MarineRegions/wfs?service=WFS&version=1.0.0&request=GetFeature&outputFormat=application/json"
-SEA_ZONES = [  # (WFS layer, rank: most specific first, zone, name, what it means)
-    ("eez_internal_waters", 0, "internal", "Internal waters of {c}", "Inside the baselines (bays, gulfs, ports): under full sovereignty, like land"),
-    ("eez_12nm", 1, "territorial", "Territorial sea of {c}", "Up to 12 nautical miles (22 km) from the baseline: the country's sovereign waters"),
-    ("eez_24nm", 2, "contiguous", "Contiguous zone of {c}", "12 to 24 nautical miles out: customs, immigration, tax and pollution laws apply"),
-    ("eez", 3, "eez", "Exclusive Economic Zone of {c}", "Up to 200 nautical miles (370 km): rights to fish, oil, gas and the seabed"),
+SEA_ZONES = [  # (WFS layer, rank: most specific first, zone, name, what it means). Wording follows UNCLOS.
+    # Simplification per zone is in SEA_SIMPLIFY: the EEZ's coastal edge always lies under the 12 nm band, so it can be coarse.
+    ("eez_internal_waters", 0, "internal", "Internal waters of {c}", "Inside the baselines (bays, gulfs, ports): under the country's full sovereignty, like land"),
+    ("eez_archipelagic_waters", 0, "archipelagic", "Archipelagic waters of {c}", "Inside the archipelago's baselines: the country's sovereign waters, where ships of all countries may pass"),
+    ("eez_12nm", 1, "territorial", "Territorial sea of {c}", "Sovereign waters, normally up to 12 nautical miles (22 km) from the baseline"),
+    ("eez_24nm", 2, "contiguous", "Contiguous zone of {c}", "Normally 12 to 24 nautical miles out: the country can enforce its customs, tax, immigration and health laws"),
+    ("eez", 3, "eez", "Exclusive Economic Zone of {c}", "Up to 200 nautical miles (370 km): the country's rights to fish, oil, gas and the seabed"),
+    ("high_seas", 4, "high", "High seas", "Beyond every country's 200-nautical-mile zone: open to all countries"),
 ]
+SEA_SIMPLIFY = {"eez_internal_waters": 0.001, "eez_archipelagic_waters": 0.001, "eez_12nm": 0.001, "eez_24nm": 0.002,
+                "eez": 0.004, "high_seas": 0.004}   # degrees: ~110 m along coasts, ~450 m for the 200 nm zones
 EXTRA = {}  # layer id -> {tile layer name: GeoDataFrame}: more layers written into the same .pmtiles file
 REPORT = {"started": datetime.now(timezone.utc).isoformat(timespec="seconds"), "layers": {}, "warnings": []}
 
@@ -81,6 +87,11 @@ def fetch(name: str, url: str | None = None) -> Path:
     # --compressed: the Marine Regions WFS sends gzip if asked; --speed-*: give up on a stalled server instead of hanging the job
     subprocess.run(["curl", "-fsSL", "--compressed", "--retry", "4", "--retry-delay", "5", "--speed-limit", "1000", "--speed-time", "300",
                     "-o", str(tmp), url], check=True)
+    if dest.suffix in (".geojson", ".json"):   # Marine Regions' GeoServer reports errors as XML with HTTP 200
+        head = tmp.read_bytes()[:400].lstrip()
+        if not head.startswith(b"{"):
+            tmp.unlink()
+            raise RuntimeError(f"not GeoJSON from {url[:120]}: {head[:200]!r}")
     tmp.replace(dest)
     return dest
 
@@ -258,7 +269,7 @@ def line_style(t: str) -> str:
     t = (t or "").lower()
     if "baseline" in t:
         return "baseline"
-    if "200" in t:
+    if "200" in t or t.endswith(" nm"):   # "200 NM", "12 NM" limits
         return "limit"
     if "unsettled" in t:
         return "unsettled"
@@ -274,15 +285,23 @@ def build_sea(args):
     Zones overlap on purpose: the territorial sea lies inside the EEZ. 'rank' tells the app which is most specific."""
     zones = []
     for layer, rank, zone, pattern, note in SEA_ZONES:
-        fields = ["mrgid", "geoname", "pol_type", "territory1", "sovereign1"] + (["sovereign2", "sovereign3"] if layer == "eez" else [])
+        fields = (["mrgid", "name"] if layer == "high_seas" else
+                  ["mrgid", "geoname", "pol_type", "territory1", "sovereign1"] + (["sovereign2", "sovereign3"] if layer == "eez" else []))
         try:
             z = clean(gpd.read_file(fetch(f"mr_{layer}.geojson", mr_url(layer, fields)), engine="pyogrio"))
         except Exception as e:
+            if layer == "eez":  # without the EEZs, most of the sea would look unclaimed: better no sea layer at all
+                raise
             warn(f"sea {layer}: {type(e).__name__}: {e}")
             continue
-        # ~50 m: plenty for the open sea; along the coast the land layers sit on top anyway
-        z["geometry"] = shapely.simplify(z.geometry.values, 0.0005, preserve_topology=True)
+        # along the coast the land layers sit on top, and taps on land skip sea zones
+        z["geometry"] = shapely.simplify(z.geometry.values, SEA_SIMPLIFY[layer], preserve_topology=True)
         z = clean(z)
+        if layer == "high_seas":
+            zones.append(gpd.GeoDataFrame({"name": pattern, "alt": "", "zone": zone, "rank": rank, "country": "", "note": note,
+                                           "code": pd.to_numeric(z.mrgid, errors="coerce").fillna(0).astype(int)}, geometry=z.geometry, crs=4326))
+            log(f"sea {layer}: {len(z)} polygons")
+            continue
         sov, ter = z.sovereign1.map(tidy), z.territory1.map(tidy)
         where = [f"{s} ({t})" if t and t != s else s for s, t in zip(sov, ter)]
         name, notes, country = [pattern.format(c=w) for w in where], [note] * len(z), list(sov)
@@ -319,6 +338,10 @@ def build_sea(args):
         lines = gpd.GeoDataFrame({"name": ln.line_name.map(tidy).where(label, ""), "type": kind, "style": style,
                                   "year": year.where(agreed).fillna(0).astype(int).astype(str).replace("0", "")},
                                  geometry=shapely.simplify(ln.geometry.values, 0.0003), crs=4326)
+        ind = india()  # no maritime line may be drawn across land inside India's official outline (e.g. at Sir Creek)
+        near = lines.geometry.intersects(ind)
+        lines.loc[near, "geometry"] = lines.loc[near, "geometry"].difference(ind)
+        lines = lines[lines.geometry.notna() & ~lines.geometry.is_empty & lines.geom_type.isin(["LineString", "MultiLineString"])]
         EXTRA["sea"] = {"sea_lines": lines}
         REPORT["notes"]["sea line types"] = kind.value_counts().to_dict()
         log(f"sea lines: {len(lines)}")
@@ -410,8 +433,9 @@ def tippecanoe(lid: str, src: Path, labels: Path, out: Path, extra: dict | None 
            "-L", json.dumps({"file": str(src), "layer": lid}),
            "-L", json.dumps({"file": str(labels), "layer": f"{lid}_label"}),
            *[a for name, path in (extra or {}).items() for a in ("-L", json.dumps({"file": str(path), "layer": name}))],
-           "--use-attribute-for-id=fid", "--detect-shared-borders", "--coalesce-densest-as-needed",
-           "--simplification=2", "-r1", "-P"]   # -r1: keep every label point at every zoom (MapLibre handles collisions)
+           "--use-attribute-for-id=fid", "--detect-shared-borders", "--simplification=2", "-r1", "-P",  # -r1: keep every label point
+           # coalescing merges features (and drops their names) when a tile is too big; overlapping sea zones must stay apart
+           *(["--coalesce-densest-as-needed"] if L.get("coalesce", True) else []), *L.get("tippecanoe", [])]
     subprocess.run(cmd, check=True)
 
 
@@ -514,6 +538,8 @@ def main():
                     write_geojsonl(eg, extra[name])
                 tippecanoe(lid, src, lab, WEB / "tiles" / f"{key}.pmtiles", extra)
                 sizes[key] = mb(WEB / "tiles" / f"{key}.pmtiles")
+                if sizes[key] > 95:
+                    raise RuntimeError(f"{key}.pmtiles is {sizes[key]} MB, over GitHub Pages' ~100 MB file limit")
                 if LAYERS[lid].get("search"):
                     for row in search_rows(lid, sub, part):
                         k = norm(row["n"])[:3]
@@ -531,6 +557,8 @@ def main():
             if lid in CORE:
                 write_report()
                 raise
+            for f in [*(WEB / "tiles").glob(f"{lid}.pmtiles"), *(WEB / "tiles").glob(f"{lid}--*.pmtiles")]:
+                f.unlink()   # never publish a half-built or oversized layer
             warn(f"[{lid}] skipped: {type(e).__name__}: {e}")
 
     with open(kept, "w") as f:

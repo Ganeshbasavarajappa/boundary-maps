@@ -13,8 +13,7 @@ const SATELLITE = {
   attribution: '<a href="https://s2maps.eu" target="_blank" rel="noopener">Sentinel-2 cloudless 2016</a> by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016)',
 };
 // OpenStreetMap vector tiles (OpenMapTiles schema) for the road, railway and water views, on any base map
-const OMT = { type: 'vector', url: 'https://tiles.openfreemap.org/planet',
-  attribution: '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>' };
+const OMT = { type: 'vector', url: 'https://tiles.openfreemap.org/planet' };   // its TileJSON carries the OpenFreeMap / OpenMapTiles / OSM credit
 // Heights: Mapterhorn terrain tiles (Copernicus GLO-30 DEM, finer national DEMs in places), terrarium encoding, free for websites
 const DEM = { tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'], tileSize: 512, maxzoom: 12, encoding: 'terrarium',
   attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Terrain © Mapterhorn</a>' };
@@ -97,7 +96,7 @@ async function init() {
     return;
   }
   map = new maplibregl.Map({
-    container: 'map', style: await buildStyle(), center: [79.5, 22.5], zoom: innerWidth < 600 ? 3.7 : 4.2, hash: 'map',
+    container: 'map', style: await buildStyle(false), center: [79.5, 22.5], zoom: innerWidth < 600 ? 3.7 : 4.2, hash: 'map',
     attributionControl: false, maxPitch: views.has('3d') ? 75 : 0, dragRotate: false, pitchWithRotate: true,
   });
   map.touchZoomRotate.disableRotation();
@@ -150,7 +149,7 @@ async function baseStyle() {
   return { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': base === 'satellite' ? '#0b1220' : '#eef1f4' } }] };
 }
 
-async function buildStyle() {
+async function buildStyle(waitForContours = true) {
   const s = await baseStyle();
   s.glyphs ||= GLYPHS;
   const sat = base === 'satellite';
@@ -159,7 +158,11 @@ async function buildStyle() {
     s.layers.push({ id: 'sat', type: 'raster', source: 'sat' });
   }
   s.sources.openmaptiles ||= OMT;
-  const contours = views.has('terrain') ? await contourSource() : null;
+  let contours = null;
+  if (views.has('terrain')) {
+    if (waitForContours || contourReady) contours = await contourSource();
+    else contourSource().then(c => { if (c && map && views.has('terrain')) restyle(); });   // don't hold up the first map for it
+  }
   if (views.has('terrain') || views.has('3d')) {
     s.sources.dem = { type: 'raster-dem', ...DEM, ...(contours ? { tiles: [contours.dem] } : {}) };   // shares the contour tool's tile cache
     s.sources.dem3d = { type: 'raster-dem', ...DEM };   // 3D gets its own source: MapLibre renders that better than one shared with hill shading
@@ -319,10 +322,10 @@ function viewLayers(sat, hasContours) {
   return out;
 }
 
-let contourLib = null;   // Promise<{dem, url} | null>: loaded the first time the terrain view is turned on
+let contourLib = null, contourReady = null;   // Promise<{dem, url} | null>, loaded the first time the terrain view is on
 function contourSource() {
   return contourLib ||= new Promise(resolve => {
-    const give = v => { clearTimeout(timer); if (!v) contourLib = null; resolve(v); };   // a failed load is retried next time
+    const give = v => { clearTimeout(timer); if (!v) contourLib = null; contourReady = v; resolve(v); };   // a failed load is retried next time
     const timer = setTimeout(() => give(null), 10000);
     const sc = Object.assign(document.createElement('script'), { src: CONTOURS_JS, async: true, crossOrigin: 'anonymous' });
     sc.onload = () => {
@@ -338,10 +341,21 @@ function contourSource() {
   });
 }
 
+// Rebuild the style. Terrain is switched off first: MapLibre 4.7's style diff can't change terrain (it falls back to
+// reloading everything), and apply3D() switches it back on once the elevation source is in the new style.
+async function restyle() {
+  const s = await buildStyle();
+  if (!map) return;
+  try { map.setTerrain(null); } catch { /* none set */ }
+  map.setStyle(s);
+  apply3D();
+}
+
 // 3D needs the elevation source, which buildStyle adds while terrain or 3D is on
 function apply3D() {
   if (!map) return;
-  const on = views.has('3d') && !!map.getSource('dem3d');
+  const on = views.has('3d');
+  if (on && !map.getSource('dem3d')) return;   // the style is still loading: style.load calls this again
   try { map.setTerrain(on ? { source: 'dem3d', exaggeration: 1.4 } : null); } catch (e) { console.warn('terrain', e); }
   if (on) {
     map.setMaxPitch(75); map.dragRotate.enable(); map.touchZoomRotate.enableRotation();
@@ -363,28 +377,62 @@ async function setView(id, on) {
   store.set('views', [...views]);
   if (!map) return;
   if (id === 'terrain' || id === '3d') {
-    if (!views.has('3d')) { try { map.setTerrain(null); } catch { /* none set */ } }   // before the style drops the elevation source
-    map.setStyle(await buildStyle());
-    apply3D();
+    await restyle();
     if (on && map.getZoom() < 9) toast(id === '3d' ? 'Zoom in on hills to see them in 3D' : 'Zoom in to see contour lines and heights');
   } else {
-    for (const l of map.getStyle().layers) if (l.metadata?.['bm:view'] === id) map.setLayoutProperty(l.id, 'visibility', on ? 'visible' : 'none');
+    for (const l of map.getStyle()?.layers || []) if (l.metadata?.['bm:view'] === id) map.setLayoutProperty(l.id, 'visibility', on ? 'visible' : 'none');
   }
 }
 
 /* ------------------------------------------------------------------ height and sea depth at a point */
-const demTiles = new Map();   // url -> Promise<{w, h, px}>, the last few decoded tiles
+// Safari's private browsing (and some privacy settings) add noise to pixels read back from a canvas; one unit of
+// noise in the red channel would be 256 m. Test once with known colours; if they come back changed, read the
+// image through VideoFrame instead (as MapLibre does), or give no height at all.
+let noisyCanvas;
+function canvasNoisy() {
+  if (noisyCanvas === undefined) {
+    try {
+      const c = Object.assign(document.createElement('canvas'), { width: 5, height: 5 });
+      const g = c.getContext('2d', { willReadFrequently: true });
+      for (let i = 0; i < 25; i++) { const v = i * 4; g.fillStyle = `rgb(${v},${v + 1},${v + 2})`; g.fillRect(i % 5, Math.floor(i / 5), 1, 1); }
+      const d = g.getImageData(0, 0, 5, 5).data;
+      noisyCanvas = d.some((v, i) => i % 4 !== 3 && v !== i);
+    } catch { noisyCanvas = true; }
+  }
+  return noisyCanvas;
+}
+async function readFrame(img, x, y, w, h) {
+  const frame = new VideoFrame(img, { timestamp: 0 });
+  try {
+    const fmt = frame.format || '';
+    if (!/^(RGB|BGR)/.test(fmt)) throw new Error(`pixel format ${fmt}`);
+    const out = new Uint8ClampedArray(w * h * 4);
+    await frame.copyTo(out, { rect: { x, y, width: w, height: h }, layout: [{ offset: 0, stride: w * 4 }] });
+    if (fmt.startsWith('BGR')) for (let i = 0; i < out.length; i += 4) [out[i], out[i + 2]] = [out[i + 2], out[i]];
+    return out;
+  } finally { frame.close(); }
+}
+const demTiles = new Map();   // url -> Promise<{w, h, read(x, y, w, h)}>, the last few tiles
 function demTile(url) {
   if (!demTiles.has(url)) {
     const p = (async () => {
       const r = await fetch(url);
       if (!r.ok) throw new Error(`${r.status} ${url}`);
       const img = await createImageBitmap(await r.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-      const c = document.createElement('canvas');
-      c.width = img.width; c.height = img.height;
+      const W = img.width, H = img.height;
+      if (canvasNoisy()) {
+        if (typeof VideoFrame === 'undefined') throw new Error('no exact pixel reads in this browser');
+        return { w: W, h: H, read: (x, y, w, h) => readFrame(img, x, y, w, h) };
+      }
+      const c = Object.assign(document.createElement('canvas'), { width: W, height: H });
       const g = c.getContext('2d', { willReadFrequently: true });
       g.drawImage(img, 0, 0);
-      return { w: c.width, h: c.height, px: g.getImageData(0, 0, c.width, c.height).data };
+      const px = g.getImageData(0, 0, W, H).data;
+      return { w: W, h: H, read: async (x, y, w, h) => {
+        const out = new Uint8ClampedArray(w * h * 4);
+        for (let j = 0; j < h; j++) out.set(px.subarray(((y + j) * W + x) * 4, ((y + j) * W + x + w) * 4), j * w * 4);
+        return out;
+      } };
     })();
     p.catch(() => demTiles.delete(url));
     demTiles.set(url, p);
@@ -398,12 +446,11 @@ async function heightAt(lng, lat, land) {   // metres; terrarium encoding: (R * 
   const xf = (lng + 180) / 360 * n, yf = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
   const x = Math.floor(xf), y = Math.floor(yf);
   const t = await demTile((land ? DEM.tiles[0] : BATHY).replace('{z}', z).replace('{x}', x).replace('{y}', y));
-  const cx = Math.floor((xf - x) * t.w), cy = Math.floor((yf - y) * t.h), vals = [];
-  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {   // median of 3x3: robust to the canvas noise some privacy modes add
-    const px = Math.max(0, Math.min(t.w - 1, cx + dx)), py = Math.max(0, Math.min(t.h - 1, cy + dy)), i = (py * t.w + px) * 4;
-    vals.push(t.px[i] * 256 + t.px[i + 1] + t.px[i + 2] / 256 - 32768);
-  }
-  return vals.sort((a, b) => a - b)[4];
+  const x0 = Math.max(0, Math.min(t.w - 3, Math.floor((xf - x) * t.w) - 1)), y0 = Math.max(0, Math.min(t.h - 3, Math.floor((yf - y) * t.h) - 1));
+  const px = await t.read(x0, y0, 3, 3), vals = [];
+  for (let i = 0; i < 36; i += 4) vals.push(px[i] * 256 + px[i + 1] + px[i + 2] / 256 - 32768);
+  const m = vals.sort((a, b) => a - b)[4];      // median of the 3x3 pixels around the spot
+  return m > -11000 && m < 9000 ? m : null;     // outside that, the data or the read is wrong
 }
 function plainRow(color, k, v, sub = '') {
   return `<div class="row"><span class="k"><i style="background:${color}"></i>${esc(k)}</span><span class="v plain">${esc(v)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></div>`;
@@ -437,7 +484,7 @@ function select(key, fid) {          // key = layer id, or "village--<part>" for
 
 /* ------------------------------------------------------------------ what's here */
 async function lookup(lng, lat) {
-  const hits = {}, checked = new Set();     // checked: layers whose tile for this spot was read (an empty sea tile = high seas)
+  const hits = {};
   await Promise.all(LAYERS.flatMap(L => L.keys.map(async key => {
     try {
       const p = PM[key];
@@ -445,13 +492,12 @@ async function lookup(lng, lat) {
       if (lng < h.minLon || lng > h.maxLon || lat < h.minLat || lat > h.maxLat) return;
       const t = MVT.tileAt(lng, lat, h.maxZoom);
       const r = await p.getZxy(t.z, t.x, t.y);
-      checked.add(L.id);
       if (!r || !r.data) return;
       const found = MVT.hits(r.data, L.id, t).sort((a, b) => (a.props.rank ?? 0) - (b.props.rank ?? 0));   // sea zones overlap: most specific first
       if (found.length && !hits[L.id]) hits[L.id] = { ...found[0], key };
     } catch (e) { console.warn('lookup', key, e); }
   })));
-  return { hits, checked };
+  return hits;
 }
 
 async function showHere(ll, opts = {}) {
@@ -459,21 +505,17 @@ async function showHere(ll, opts = {}) {
   ll = { lng: ((ll.lng + 540) % 360) - 180, lat: ll.lat };
   $('#results').hidden = true; closePanel();
   openSheet('<div class="loading">Looking up this spot…</div>');
-  const landHeight = heightAt(ll.lng, ll.lat, true).catch(() => null);   // in parallel with the boundary lookup
-  const { hits, checked } = await lookup(ll.lng, ll.lat);
+  const hits = await lookup(ll.lng, ll.lat);
   if (my !== sheetSeq) return;
   const top = LEVELS.find(id => hits[id]);
-  const caspian = ll.lng > 46 && ll.lng < 56 && ll.lat > 36 && ll.lat < 48;   // an inland sea: not part of the maritime zone data
-  const high = !top && !hits.sea && checked.has('sea') && !caspian;       // at sea, outside every country's zones
-  here = { ll, hits, land: !!top, high, elev: undefined,
-    title: top ? hits[top].props.name : hits.sea ? hits.sea.props.name : high ? 'High seas' : 'Unmapped area' };
+  here = { ll, hits, land: !!top, elev: undefined, title: top ? hits[top].props.name : hits.sea ? hits.sea.props.name : 'Unmapped area' };
   const z = map ? map.getZoom() : 99;
   const pick = LEVELS.find(id => hits[id] && visible.has(id) && z >= BY[id].minzoom - 0.5) || top || (hits.sea ? 'sea' : null);
   select(pick ? hits[pick].key : null, pick ? hits[pick].id : 0);
   if (!opts.keepView && map && map.getZoom() < 4) map.easeTo({ center: ll, zoom: 6 });
   renderHere();
   setHash({ at: `${ll.lat.toFixed(5)},${ll.lng.toFixed(5)}`, sel: null, n: null });
-  const e = top ? await landHeight : await heightAt(ll.lng, ll.lat, false).catch(() => null);
+  const e = await heightAt(ll.lng, ll.lat, !!top).catch(() => null);   // land: Mapterhorn; sea: ocean depth grid
   if (my !== sheetSeq) return;
   here.elev = e;
   const row = $('#elevRow');
@@ -511,12 +553,12 @@ function renderHere() {
   const inKA = /karnataka/i.test(hits.state?.props.name || '');
   const saved = isSaved(ll);
   const sub = top ? chainText(top, hits[top].props)
-    : hits.sea ? `Sea${hits.sea.props.country ? ` · ${hits.sea.props.country}` : ''}`
-    : here.high ? 'International waters' : 'No boundary data for this spot';
+    : hits.sea ? (hits.sea.props.country ? `Sea · ${hits.sea.props.country}` : 'International waters')
+    : 'No boundary data for this spot';
   openSheet(`
     <h2 class="sh-title">${esc(here.title)}</h2>
     <div class="sh-sub">${esc(sub)}</div>
-    <div class="rows">${shownRows(here).map(id => rowHTML(id, hits[id])).join('')}${here.high ? plainRow(BY.sea.color, 'Sea zone', 'High seas', 'Beyond every country’s 200-nautical-mile zone: open to all') : ''}<div id="elevRow">${elevHTML()}</div></div>
+    <div class="rows">${shownRows(here).map(id => rowHTML(id, hits[id])).join('')}<div id="elevRow">${elevHTML()}</div></div>
     <div class="actions">
       <button data-act="share">${ICON.share}Share</button>
       <button data-act="save" aria-pressed="${saved}">${ICON.star}${saved ? 'Saved' : 'Save'}</button>
@@ -717,7 +759,7 @@ function closeSheet() { $('#sheet').hidden = true; }
 function setVisible(id, on) {
   on ? visible.add(id) : visible.delete(id);
   store.set('visible', [...visible]);
-  if (map) for (const l of map.getStyle().layers) if (BY[id].keys.includes(l.metadata?.['bm:key'])) map.setLayoutProperty(l.id, 'visibility', on ? 'visible' : 'none');
+  if (map) for (const l of map.getStyle()?.layers || []) if (BY[id].keys.includes(l.metadata?.['bm:key'])) map.setLayoutProperty(l.id, 'visibility', on ? 'visible' : 'none');
   hint();
 }
 function layersPanel() {
@@ -832,7 +874,7 @@ function bindUI() {
     const t = e.target;
     if (t.dataset.layer) setVisible(t.dataset.layer, t.checked);
     if (t.dataset.view) { await setView(t.dataset.view, t.checked); if (t.dataset.view === '3d' && !$('#panel').hidden) layersPanel(); }
-    if (t.name === 'base' && map) { base = t.value; store.set('base', base); map.setStyle(await buildStyle()); }
+    if (t.name === 'base' && map) { base = t.value; store.set('base', base); await restyle(); }
   });
   $('#sheet').addEventListener('click', e => {
     const show = e.target.closest('[data-show]'), dl = e.target.closest('[data-dl]'), act = e.target.closest('[data-act]');

@@ -139,7 +139,15 @@ async def main():
             await pg.wait_for_timeout(3000)
             check(await pg.locator(".maplibregl-ctrl-compass").count() == 1, "3D shows the compass")
             check(re.search(r"#map=[\d.]+/[\d.]+/[\d.]+/[-\d.]+/[1-9]", await pg.evaluate("location.hash")) is not None, "3D tilts the map")
-            await pg.click("#layersBtn"); await pg.uncheck('[data-view="3d"]'); await pg.click("#layersBtn"); await pg.wait_for_timeout(1500)
+            # turning terrain off while in 3D must keep the map tilted (MapLibre 4.7's style diff can't change terrain)
+            await pg.click("#layersBtn"); await pg.uncheck('[data-view="terrain"]'); await pg.click("#layersBtn"); await pg.wait_for_timeout(2500)
+            check(await pg.locator(".maplibregl-ctrl-compass").count() == 1 and
+                  re.search(r"#map=[\d.]+/[\d.]+/[\d.]+/[-\d.]+/[1-9]", await pg.evaluate("location.hash")) is not None,
+                  "3D stays on and tilted when terrain is turned off")
+            await pg.click("#layersBtn"); await pg.check('input[name=base][value=satellite]'); await pg.click("#layersBtn"); await pg.wait_for_timeout(2500)
+            check(await pg.locator(".maplibregl-ctrl-compass").count() == 1, "3D survives a base map change")
+            await pg.click("#layersBtn"); await pg.check('input[name=base][value=streets]'); await pg.uncheck('[data-view="3d"]'); await pg.click("#layersBtn")
+            await pg.wait_for_timeout(1500)
             check(await pg.locator(".maplibregl-ctrl-compass").count() == 0, "turning 3D off removes the compass")
             t = await sheet_at(pg, "13.37000,77.68000")
             check("1,500 m above sea level" in t, f"height on a hill top: {t[:60]}…")
@@ -148,7 +156,9 @@ async def main():
             t = await sheet_at(pg, "9.00000,75.50000")
             check(t.startswith("Exclusive Economic Zone of India"), f"EEZ: {t[:50]}…")
             t = await sheet_at(pg, "3.00000,70.00000")
-            check(t.startswith("High seas"), f"high seas: {t[:40]}…")
+            check(t.startswith("High seas") and "International waters" in t, f"high seas: {t[:40]}…")
+            t = await sheet_at(pg, "4.20000,73.30000")
+            check(t.startswith("Archipelagic waters of Maldives"), f"archipelagic waters: {t[:45]}…")
             await pg.goto(f"http://localhost:{PORT}/?r=sea#map=7.2/9.6/79.0")
             await pg.wait_for_timeout(4000)
             await pg.screenshot(path=OUT / "sea.png")
@@ -157,6 +167,16 @@ async def main():
             await pg.screenshot(path=OUT / "sea_off.png")
             check(pixels(OUT / "sea_off.png", (3, 105, 161), 50) == 0, "the Sea borders switch hides every sea line")
             check(not errors, f"no page errors {errors[:2]}")
+
+            # Safari private browsing adds noise to canvas reads: heights must then come through VideoFrame, still exact
+            ctx = await b.new_context(viewport={"width": 400, "height": 860})
+            await ctx.add_init_script("""(() => { const g = CanvasRenderingContext2D.prototype.getImageData;
+              CanvasRenderingContext2D.prototype.getImageData = function (...a) { const d = g.apply(this, a);
+                for (let i = 0; i < d.data.length; i += 4) d.data[i] = Math.min(255, d.data[i] + 1); return d; }; })()""")
+            pg = await ctx.new_page()
+            await routes(pg)
+            t = await sheet_at(pg, "13.37000,77.68000")
+            check("1,500 m above sea level" in t, "height stays exact when canvas reads are noisy")
             await b.close()
 
             b = await p.chromium.launch(args=["--disable-webgl", "--disable-3d-apis"])
