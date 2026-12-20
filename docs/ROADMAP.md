@@ -9,6 +9,11 @@
 - [x] Streets / satellite / borders-only base maps, PWA install
 - [x] CI: build data → cache → GitHub Pages, monthly refresh, build report branch
 
+## v1.1 (December 2026)
+- [x] Sea borders: territorial sea, contiguous zone, EEZ, maritime boundary lines with treaty years, "whose waters is this?" on tap, high seas (#11)
+- [x] Map views: roads with NH/SH numbers, railways and stations, rivers, lakes and tanks, on any base map (#12)
+- [x] Terrain: hill shading, contour lines in metres, 3D tilt, height above sea level and sea depth on tap (#13)
+
 ## Next (each is a GitHub issue)
 1. **Gram panchayat boundaries**: dissolve villages by `gp_code` into a `panchayat` level between taluk and village.
 2. **Block (CD block) boundaries** as an overlay, dissolved from villages by `block_lgd` or from the ramSeraph `blocks` release.
@@ -19,6 +24,7 @@
 7. **Local-language names** (Kannada, Hindi, Tamil…) from LGD or Wikidata, shown under the English name and searchable.
 8. **Land-record links per state** (Bhulekh portals), shown in the sheet for that state.
 9. **Offline**: cache the tiles of an area you choose, for field use without signal.
-10. **World level 2+**: geoBoundaries ADM2 (districts/counties) worldwide.
+10. **World level 2+**: geoBoundaries ADM2 (districts/counties) worldwide, with search (#9).
+13. **Postal codes outside India** (#14), **city wards worldwide** (#15), **street-level detail** (#16).
 11. **Accounts and community corrections** (optional backend, e.g. Supabase): sync saved places across devices and review boundary reports.
 12. **Performance**: measure first load on a slow 4G phone and trim what loads first.

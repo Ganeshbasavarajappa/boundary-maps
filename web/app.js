@@ -12,8 +12,24 @@ const SATELLITE = {
   tiles: ['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg'],
   attribution: '<a href="https://s2maps.eu" target="_blank" rel="noopener">Sentinel-2 cloudless 2016</a> by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016)',
 };
+// OpenStreetMap vector tiles (OpenMapTiles schema) for the road, railway and water views, on any base map
+const OMT = { type: 'vector', url: 'https://tiles.openfreemap.org/planet',
+  attribution: '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>' };
+// Heights: Mapterhorn terrain tiles (Copernicus GLO-30 DEM, finer national DEMs in places), terrarium encoding, free for websites
+const DEM = { tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'], tileSize: 512, maxzoom: 12, encoding: 'terrarium',
+  attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Terrain © Mapterhorn</a>' };
+// Sea depth for a tapped spot at sea: Mapzen terrain tiles on AWS Open Data (ETOPO1 bathymetry offshore)
+const BATHY = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+const CONTOURS_JS = 'https://unpkg.com/maplibre-contour@0.2.0/dist/index.min.js';   // contour lines made in the browser from the DEM
+const VIEWS = [
+  { id: 'roads', label: 'Roads and highway numbers' },
+  { id: 'rail', label: 'Railways and stations' },
+  { id: 'water', label: 'Rivers, lakes and tanks' },
+  { id: 'terrain', label: 'Terrain and contour lines' },
+  { id: '3d', label: '3D: tilt and turn the map' },
+];
 const LEVELS = ['village', 'taluk', 'district', 'state', 'country'];          // most detailed first
-const ROWS = [...LEVELS, 'ac', 'pc', 'pin', 'police', 'ward'];
+const ROWS = [...LEVELS, 'ac', 'pc', 'pin', 'police', 'ward', 'sea'];
 const ICON = {
   share: '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.9l7.6-3.8M8.2 13.1l7.6 3.8"/></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>',
@@ -36,6 +52,8 @@ let CFG, BUILD, LAYERS = [], map, geo, V = '';
 const BY = {}, PM = {}, HEAD = {};
 let base = store.get('base', 'streets');
 let visible = new Set();
+let views = new Set(store.get('views', []).filter(v => VIEWS.some(x => x.id === v)));
+let nav = null;                // compass, shown in 3D
 let selected = null;           // {id, fid}
 let here = null;               // {ll, hits, title}
 let measuring = false, mPts = [];
@@ -56,7 +74,11 @@ async function init() {
   LAYERS = [...CFG.levels.map(l => ({ ...l, kind: 'level' })), ...CFG.overlays.map(l => ({ ...l, kind: 'overlay' }))]
     .filter(l => present.has(l.id));
   LAYERS.forEach(L => { BY[L.id] = L; L.keys = (BUILD.parts?.[L.id] || []).map(p => `${L.id}--${p}`); if (!L.keys.length) L.keys = [L.id]; });
-  visible = new Set(store.get('visible', LAYERS.filter(l => l.kind === 'level').map(l => l.id)).filter(id => BY[id]));
+  visible = new Set(store.get('visible', LAYERS.filter(l => l.kind === 'level' || l.on).map(l => l.id)).filter(id => BY[id]));
+  // a layer added since this browser last opened the app is shown if it is on by default
+  const known = new Set(store.get('known', ['country', 'state', 'district', 'taluk', 'village', 'ac', 'pc', 'pin', 'police', 'ward']));
+  LAYERS.forEach(L => { if (!known.has(L.id) && (L.kind === 'level' || L.on)) visible.add(L.id); });
+  store.set('known', [...new Set([...known, ...LAYERS.map(l => l.id)])]);
 
   const proto = new pmtiles.Protocol();
   maplibregl.addProtocol('pmtiles', proto.tile);
@@ -76,7 +98,7 @@ async function init() {
   }
   map = new maplibregl.Map({
     container: 'map', style: await buildStyle(), center: [79.5, 22.5], zoom: innerWidth < 600 ? 3.7 : 4.2, hash: 'map',
-    attributionControl: false, maxPitch: 0, dragRotate: false, pitchWithRotate: false,
+    attributionControl: false, maxPitch: views.has('3d') ? 75 : 0, dragRotate: false, pitchWithRotate: true,
   });
   map.touchZoomRotate.disableRotation();
   map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: '<a href="#" data-about>Boundary data sources</a>' }), 'bottom-right');
@@ -93,7 +115,7 @@ async function init() {
   });
   map.on('dblclick', () => clearTimeout(tapTimer));
   map.on('zoomstart', () => clearTimeout(tapTimer));
-  map.on('style.load', () => { drawMeasure(); if (selected) paintSel(selected, true); });
+  map.on('style.load', () => { drawMeasure(); if (selected) paintSel(selected, true); apply3D(); });
   bindUI();
 
   const q = hashParams();
@@ -136,39 +158,262 @@ async function buildStyle() {
     s.sources.sat = { type: 'raster', tiles: SATELLITE.tiles, tileSize: 256, maxzoom: 15, attribution: SATELLITE.attribution };
     s.layers.push({ id: 'sat', type: 'raster', source: 'sat' });
   }
+  s.sources.openmaptiles ||= OMT;
+  const contours = views.has('terrain') ? await contourSource() : null;
+  if (views.has('terrain') || views.has('3d')) {
+    s.sources.dem = { type: 'raster-dem', ...DEM, ...(contours ? { tiles: [contours.dem] } : {}) };   // shares the contour tool's tile cache
+    s.sources.dem3d = { type: 'raster-dem', ...DEM };   // 3D gets its own source: MapLibre renders that better than one shared with hill shading
+  }
+  if (contours) s.sources.contours = { type: 'vector', tiles: [contours.url], maxzoom: 15 };
+  // map views: hills and water under the roads, highlighted roads and railways above the base map's own, their labels above our borders
+  const vl = viewLayers(sat, !!contours);
+  const firstRoad = s.layers.findIndex(l => ['transportation', 'building', 'aeroway'].includes(l['source-layer']) || l.type === 'symbol');
+  s.layers.splice(firstRoad < 0 ? s.layers.length : firstRoad, 0, ...vl.low);
+  const lastRoad = s.layers.map(l => l['source-layer']).lastIndexOf('transportation');
+  s.layers.splice(lastRoad < 0 ? s.layers.length : lastRoad + 1, 0, ...vl.lines);
+
   const sel = ['boolean', ['feature-state', 'sel'], false];
+  const halo = sat ? 'rgba(0,0,0,.8)' : 'rgba(255,255,255,.95)';
   const vis = L => ({ visibility: visible.has(L.id) ? 'visible' : 'none' });
   const each = (list, fn) => list.forEach(L => L.keys.forEach(k => fn(L, k)));
+  const add = (k, layer) => s.layers.push({ ...layer, metadata: { 'bm:key': k } });   // setVisible finds a layer's parts by this key
   each(LAYERS, (L, k) => { s.sources['s_' + k] = { type: 'vector', url: 'pmtiles://' + PM[k].source.getKey() }; });
   const small = [...LAYERS].reverse();       // most detailed first, so bigger borders draw on top
   each(small, (L, k) => {
-    s.layers.push({ id: 'f_' + k, type: 'fill', source: 's_' + k, 'source-layer': L.id, minzoom: L.tiles[0], layout: vis(L),
-      paint: { 'fill-color': '#2563eb', 'fill-opacity': ['case', sel, 0.14, 0] } });
+    const sea = L.draw === 'sea';             // sea zones also tint the 12 and 24 nautical mile bands
+    add(k, { id: 'f_' + k, type: 'fill', source: 's_' + k, 'source-layer': L.id, minzoom: sea ? 3 : L.tiles[0], layout: vis(L),
+      paint: { 'fill-color': sea ? (sat ? '#7dd3fc' : '#0284c7') : '#2563eb',
+        'fill-opacity': sea ? ['case', sel, 0.22, ['match', ['get', 'rank'], 0, 0.18, 1, 0.13, 2, 0.06, 0]] : ['case', sel, 0.14, 0] } });
   });
   each(small, (L, k) => {
+    if (L.draw === 'sea') return seaLines(L, k, sat).forEach(l => add(k, { ...l, layout: { ...l.layout, ...vis(L) } }));
     const w = L.width, stops = [];
     for (let i = 0; i < w.length; i += 2) stops.push(w[i], w[i + 1]);
-    s.layers.push({ id: 'l_' + k, type: 'line', source: 's_' + k, 'source-layer': L.id, minzoom: L.minzoom,
+    add(k, { id: 'l_' + k, type: 'line', source: 's_' + k, 'source-layer': L.id, minzoom: L.minzoom,
       layout: { ...vis(L), 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': sat ? lighten(L.color) : L.color, 'line-width': ['interpolate', ['linear'], ['zoom'], ...stops], 'line-opacity': 0.9,
         ...(L.dash ? { 'line-dasharray': L.dash } : {}) } });
   });
   each(LAYERS, (L, k) => {
-    s.layers.push({ id: 'h_' + k, type: 'line', source: 's_' + k, 'source-layer': L.id, layout: { ...vis(L), 'line-join': 'round' },
+    add(k, { id: 'h_' + k, type: 'line', source: 's_' + k, 'source-layer': L.id, layout: { ...vis(L), 'line-join': 'round' },
       paint: { 'line-color': '#2563eb', 'line-width': ['case', sel, 4, 0], 'line-opacity': ['case', sel, 1, 0] } });
   });
+  s.layers.push(...vl.labels);
   each(LAYERS, (L, k) => {
-    s.layers.push({ id: 'n_' + k, type: 'symbol', source: 's_' + k, 'source-layer': L.id + '_label',
+    add(k, { id: 'n_' + k, type: 'symbol', source: 's_' + k, 'source-layer': L.id + '_label',
       minzoom: L.labels[0], maxzoom: L.labels[1],
       layout: { ...vis(L), 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': L.kind === 'level' ? 12.5 : 11,
         'text-max-width': 8, 'text-padding': 6, 'symbol-sort-key': ['id'] },
-      paint: { 'text-color': sat ? '#fff' : (L.kind === 'level' ? '#1f2937' : L.color), 'text-halo-color': sat ? 'rgba(0,0,0,.8)' : 'rgba(255,255,255,.95)', 'text-halo-width': 1.5 } });
+      paint: { 'text-color': sat ? '#fff' : (L.kind === 'level' ? '#1f2937' : L.color), 'text-halo-color': halo, 'text-halo-width': 1.5 } });
+    if (L.draw === 'sea') {   // names of maritime boundaries along the lines, with the treaty year
+      add(k, { id: `n_${k}:lines`, type: 'symbol', source: 's_' + k, 'source-layer': 'sea_lines', minzoom: 5, filter: ['has', 'name'],
+        layout: { ...vis(L), 'symbol-placement': 'line', 'symbol-spacing': 420, 'text-max-angle': 30, 'text-font': FONT, 'text-size': 10.5,
+          'text-field': ['case', ['has', 'year'], ['concat', ['get', 'name'], ' (', ['get', 'year'], ')'], ['get', 'name']] },
+        paint: { 'text-color': sat ? '#e0f2fe' : '#075985', 'text-halo-color': halo, 'text-halo-width': 1.4 } });
+    }
   });
   s.sources.measure = { type: 'geojson', data: { type: 'FeatureCollection', features: [] } };
   s.layers.push({ id: 'm_fill', type: 'fill', source: 'measure', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#f59e0b', 'fill-opacity': 0.18 } });
   s.layers.push({ id: 'm_line', type: 'line', source: 'measure', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#d97706', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
   s.layers.push({ id: 'm_pt', type: 'circle', source: 'measure', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#d97706', 'circle-stroke-width': 2.5 } });
   return s;
+}
+
+// Maritime boundaries come from their own tile layer (sea_lines): the zones' own outlines would also run along every coast.
+function seaLines(L, k, sat) {
+  const c = sat ? '#7dd3fc' : L.color;
+  const w = (a, b, d) => ['interpolate', ['linear'], ['zoom'], 2, a, 6, b, 10, d];
+  const line = (style, paint, minzoom = L.minzoom) => ({ id: `l_${k}:${style}`, type: 'line', source: 's_' + k, 'source-layer': 'sea_lines', minzoom,
+    filter: ['==', ['get', 'style'], style], layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': c, ...paint } });
+  return [
+    line('baseline', { 'line-color': sat ? '#cbd5e1' : '#64748b', 'line-width': 0.8, 'line-dasharray': [2, 2], 'line-opacity': 0.8 }, 5),
+    line('limit', { 'line-width': w(0.8, 1.3, 2), 'line-dasharray': [0, 2] }),     // 200 nautical mile limit: dots (round caps)
+    line('median', { 'line-width': w(0.7, 1.3, 2), 'line-dasharray': [3, 2] }),    // median lines and claims not settled by treaty
+    line('unsettled', { 'line-color': sat ? '#fda4af' : '#be123c', 'line-width': w(0.7, 1.3, 2), 'line-dasharray': [1.5, 1.5] }),
+    line('joint', { 'line-width': w(0.7, 1.3, 2), 'line-dasharray': [4, 2, 1, 2] }),
+    line('agreed', { 'line-width': w(0.8, 1.6, 2.4) }),                            // treaties and court rulings
+  ];
+}
+
+/* ------------------------------------------------------------------ map views (OpenStreetMap roads, railways, water; terrain) */
+function viewLayers(sat, hasContours) {
+  const out = { low: [], lines: [], labels: [] };
+  const lay = (group, view, l) => out[group].push({ source: 'openmaptiles', ...l, id: 'v_' + l.id, metadata: { 'bm:view': view },
+    layout: { ...l.layout, visibility: views.has(view) ? 'visible' : 'none' } });
+  const halo = sat ? 'rgba(0,0,0,.8)' : 'rgba(255,255,255,.95)';
+  const z = (...stops) => ['interpolate', ['linear'], ['zoom'], ...stops];
+  const cls = (...c) => ['match', ['get', 'class'], c, true, false];
+  const notTunnel = ['!=', ['get', 'brunnel'], 'tunnel'];
+
+  if (views.has('terrain')) {   // the elevation sources exist only while this view is on
+    lay('low', 'terrain', { id: 'hillshade', type: 'hillshade', source: 'dem',
+      paint: { 'hillshade-exaggeration': 0.5, 'hillshade-shadow-color': '#3f3424', 'hillshade-accent-color': '#3f3424', 'hillshade-highlight-color': '#ffffff' } });
+    if (hasContours) {
+      lay('low', 'terrain', { id: 'contour', type: 'line', source: 'contours', 'source-layer': 'contours', minzoom: 10,
+        paint: { 'line-color': sat ? 'rgba(255,255,255,.5)' : 'rgba(133,77,14,.5)', 'line-width': ['match', ['get', 'level'], 1, 1.1, 0.55] } });
+      lay('low', 'terrain', { id: 'contour_label', type: 'symbol', source: 'contours', 'source-layer': 'contours', minzoom: 11, filter: ['>', ['get', 'level'], 0],
+        layout: { 'symbol-placement': 'line', 'symbol-spacing': 300, 'text-field': ['concat', ['number-format', ['get', 'ele'], {}], ' m'], 'text-font': FONT, 'text-size': 10 },
+        paint: { 'text-color': sat ? '#fff' : '#854d0e', 'text-halo-color': halo, 'text-halo-width': 1.2 } });
+    }
+    lay('labels', 'terrain', { id: 'peak', type: 'circle', 'source-layer': 'mountain_peak', minzoom: 9, filter: cls('peak', 'volcano'),
+      paint: { 'circle-radius': 3, 'circle-color': '#854d0e', 'circle-stroke-color': '#fff', 'circle-stroke-width': 1 } });
+    lay('labels', 'terrain', { id: 'peak_name', type: 'symbol', 'source-layer': 'mountain_peak', minzoom: 9, filter: cls('peak', 'volcano'),
+      layout: { 'text-field': ['case', ['has', 'ele'], ['concat', ['coalesce', ['get', 'name'], 'Peak'], '\n', ['number-format', ['get', 'ele'], {}], ' m'], ['coalesce', ['get', 'name'], '']],
+        'text-font': FONT, 'text-size': 11, 'text-anchor': 'top', 'text-offset': [0, 0.5], 'text-max-width': 8 },
+      paint: { 'text-color': sat ? '#fff' : '#713f12', 'text-halo-color': halo, 'text-halo-width': 1.4 } });
+  }
+
+  // water: lakes, reservoirs and tanks (seasonal ones lighter), rivers, canals and streams
+  lay('low', 'water', { id: 'water', type: 'fill', 'source-layer': 'water', filter: ['all', ['!=', ['get', 'class'], 'ocean'], notTunnel],
+    paint: { 'fill-color': '#2563eb', 'fill-opacity': ['case', ['==', ['get', 'intermittent'], 1], 0.22, 0.42] } });
+  lay('low', 'water', { id: 'water_edge', type: 'line', 'source-layer': 'water', minzoom: 11, filter: ['!=', ['get', 'class'], 'ocean'],
+    paint: { 'line-color': '#1d4ed8', 'line-width': 0.7, 'line-opacity': 0.7 } });
+  lay('low', 'water', { id: 'river', type: 'line', 'source-layer': 'waterway', filter: cls('river', 'canal'), layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': ['match', ['get', 'class'], 'canal', '#0e7490', '#1d4ed8'], 'line-width': z(4, 0.6, 8, 1.4, 12, 3, 16, 7) } });
+  lay('low', 'water', { id: 'stream', type: 'line', 'source-layer': 'waterway', minzoom: 11, filter: ['!', cls('river', 'canal')], layout: { 'line-cap': 'round' },
+    paint: { 'line-color': '#3b82f6', 'line-width': z(11, 0.6, 16, 2.2), 'line-opacity': ['case', ['==', ['get', 'intermittent'], 1], 0.55, 0.9] } });
+  lay('labels', 'water', { id: 'river_name', type: 'symbol', 'source-layer': 'waterway', minzoom: 8, filter: ['all', ['has', 'name'], cls('river', 'canal')],
+    layout: { 'symbol-placement': 'line', 'symbol-spacing': 320, 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 11.5, 'text-letter-spacing': 0.06 },
+    paint: { 'text-color': sat ? '#bfdbfe' : '#1e40af', 'text-halo-color': halo, 'text-halo-width': 1.4 } });
+  lay('labels', 'water', { id: 'lake_name', type: 'symbol', 'source-layer': 'water_name', minzoom: 7,
+    filter: ['all', ['==', ['geometry-type'], 'Point'], ['!', cls('ocean')]],
+    layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 11.5, 'text-max-width': 7 },
+    paint: { 'text-color': sat ? '#bfdbfe' : '#1e3a8a', 'text-halo-color': halo, 'text-halo-width': 1.4 } });
+
+  // roads: expressways and national / state highways with their numbers (OpenStreetMap ref, e.g. NH48, SH17)
+  const major = cls('motorway', 'trunk', 'primary', 'secondary');
+  const color = ['match', ['get', 'class'], 'motorway', '#b91c1c', 'trunk', '#ea580c', 'primary', '#f59e0b', 'secondary', '#facc15', '#fde68a'];
+  const wid = (m, t, p, o) => ['match', ['get', 'class'], 'motorway', m, 'trunk', t, 'primary', p, o];
+  lay('lines', 'roads', { id: 'road_case', type: 'line', 'source-layer': 'transportation', minzoom: 5, filter: ['all', major, notTunnel],
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': sat ? 'rgba(15,23,42,.7)' : '#fff', 'line-width': z(5, wid(2.4, 2.2, 1.4, 1), 10, wid(6, 5.4, 4.2, 3.2), 15, wid(15, 13, 11, 9)) } });
+  lay('lines', 'roads', { id: 'road', type: 'line', 'source-layer': 'transportation', minzoom: 5, filter: ['all', major, notTunnel],
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': color, 'line-width': z(5, wid(1.4, 1.2, 0.8, 0.5), 10, wid(4, 3.4, 2.6, 2), 15, wid(11, 9.5, 8, 6.5)) } });
+  lay('labels', 'roads', { id: 'road_ref', type: 'symbol', 'source-layer': 'transportation_name', minzoom: 6,
+    filter: ['all', ['has', 'ref'], ['<=', ['length', ['to-string', ['get', 'ref']]], 9], major],
+    layout: { 'symbol-placement': 'line', 'symbol-spacing': 380, 'text-field': ['get', 'ref'], 'text-font': FONT, 'text-size': 10.5,
+      'text-rotation-alignment': 'viewport', 'text-pitch-alignment': 'viewport', 'text-padding': 6 },
+    paint: { 'text-color': ['match', ['get', 'class'], 'secondary', '#422006', '#fff'], 'text-halo-color': color, 'text-halo-width': 2.4 } });
+  if (base !== 'streets') {   // the street map labels its own roads
+    lay('labels', 'roads', { id: 'road_name', type: 'symbol', 'source-layer': 'transportation_name', minzoom: 13, filter: ['has', 'name'],
+      layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 11 },
+      paint: { 'text-color': sat ? '#fff' : '#334155', 'text-halo-color': halo, 'text-halo-width': 1.3 } });
+  }
+
+  // railways (track pattern), metro lines, stations
+  const rail = ['all', ['==', ['get', 'class'], 'rail'], notTunnel];
+  lay('lines', 'rail', { id: 'rail', type: 'line', 'source-layer': 'transportation', minzoom: 4, filter: rail,
+    paint: { 'line-color': sat ? '#f8fafc' : '#1f2937', 'line-width': z(4, 0.6, 8, 1.4, 12, 3, 16, 5) } });
+  lay('lines', 'rail', { id: 'rail_ties', type: 'line', 'source-layer': 'transportation', minzoom: 8, filter: rail,
+    paint: { 'line-color': sat ? '#1f2937' : '#fff', 'line-width': z(8, 0.6, 12, 1.6, 16, 3), 'line-dasharray': [3, 3] } });
+  lay('lines', 'rail', { id: 'metro', type: 'line', 'source-layer': 'transportation', minzoom: 9, filter: ['==', ['get', 'class'], 'transit'],
+    layout: { 'line-cap': 'round' }, paint: { 'line-color': '#7c3aed', 'line-width': z(9, 1, 12, 2.5, 16, 5) } });
+  const station = ['all', cls('railway', 'rail'), ['!', ['match', ['get', 'subclass'], ['subway_entrance', 'train_station_entrance', 'tram_stop', 'platform'], true, false]]];
+  lay('labels', 'rail', { id: 'station', type: 'circle', 'source-layer': 'poi', minzoom: 11, filter: station,
+    paint: { 'circle-radius': z(11, 3, 15, 6.5), 'circle-color': '#fff', 'circle-stroke-width': z(11, 1.5, 15, 2.5),
+      'circle-stroke-color': ['match', ['get', 'subclass'], ['subway', 'light_rail', 'monorail'], '#7c3aed', '#1f2937'] } });
+  lay('labels', 'rail', { id: 'station_name', type: 'symbol', 'source-layer': 'poi', minzoom: 11.5, filter: ['all', station, ['has', 'name']],
+    layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 11.5, 'text-anchor': 'top', 'text-offset': [0, 0.8], 'text-max-width': 8 },
+    paint: { 'text-color': sat ? '#fff' : '#111827', 'text-halo-color': halo, 'text-halo-width': 1.5 } });
+  return out;
+}
+
+let contourLib = null;   // Promise<{dem, url} | null>: loaded the first time the terrain view is turned on
+function contourSource() {
+  return contourLib ||= new Promise(resolve => {
+    const give = v => { clearTimeout(timer); if (!v) contourLib = null; resolve(v); };   // a failed load is retried next time
+    const timer = setTimeout(() => give(null), 10000);
+    const sc = Object.assign(document.createElement('script'), { src: CONTOURS_JS, async: true, crossOrigin: 'anonymous' });
+    sc.onload = () => {
+      try {
+        const dem = new mlcontour.DemSource({ url: DEM.tiles[0], encoding: 'terrarium', maxzoom: DEM.maxzoom, worker: true, cacheSize: 100, timeoutMs: 15000 });
+        dem.setupMaplibre(maplibregl);
+        give({ dem: dem.sharedDemProtocolUrl, url: dem.contourProtocolUrl({ multiplier: 1, elevationKey: 'ele', levelKey: 'level', contourLayer: 'contours',
+          thresholds: { 9: [200, 1000], 10: [100, 500], 11: [50, 250], 12: [20, 100], 13: [10, 50] } }) });   // zoom: [minor, major] metres
+      } catch (e) { console.warn('contours', e); give(null); }
+    };
+    sc.onerror = () => { console.warn('contour library unavailable'); give(null); };
+    document.head.append(sc);
+  });
+}
+
+// 3D needs the elevation source, which buildStyle adds while terrain or 3D is on
+function apply3D() {
+  if (!map) return;
+  const on = views.has('3d') && !!map.getSource('dem3d');
+  try { map.setTerrain(on ? { source: 'dem3d', exaggeration: 1.4 } : null); } catch (e) { console.warn('terrain', e); }
+  if (on) {
+    map.setMaxPitch(75); map.dragRotate.enable(); map.touchZoomRotate.enableRotation();
+    if (!nav) { nav = new maplibregl.NavigationControl({ showZoom: false, visualizePitch: true }); map.addControl(nav, 'bottom-right'); }
+    if (map.getPitch() < 5) map.easeTo({ pitch: 55, duration: 900 });
+  } else {
+    if (nav) { map.removeControl(nav); nav = null; }
+    map.dragRotate.disable(); map.touchZoomRotate.disableRotation();
+    if (map.getPitch() || map.getBearing()) {
+      map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+      map.once('moveend', () => { if (!views.has('3d')) map.setMaxPitch(0); });
+    } else map.setMaxPitch(0);
+  }
+}
+
+async function setView(id, on) {
+  on ? views.add(id) : views.delete(id);
+  if (id === '3d' && on) views.add('terrain');    // tilting is most useful with the hills shaded
+  store.set('views', [...views]);
+  if (!map) return;
+  if (id === 'terrain' || id === '3d') {
+    if (!views.has('3d')) { try { map.setTerrain(null); } catch { /* none set */ } }   // before the style drops the elevation source
+    map.setStyle(await buildStyle());
+    apply3D();
+    if (on && map.getZoom() < 9) toast(id === '3d' ? 'Zoom in on hills to see them in 3D' : 'Zoom in to see contour lines and heights');
+  } else {
+    for (const l of map.getStyle().layers) if (l.metadata?.['bm:view'] === id) map.setLayoutProperty(l.id, 'visibility', on ? 'visible' : 'none');
+  }
+}
+
+/* ------------------------------------------------------------------ height and sea depth at a point */
+const demTiles = new Map();   // url -> Promise<{w, h, px}>, the last few decoded tiles
+function demTile(url) {
+  if (!demTiles.has(url)) {
+    const p = (async () => {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`${r.status} ${url}`);
+      const img = await createImageBitmap(await r.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(img, 0, 0);
+      return { w: c.width, h: c.height, px: g.getImageData(0, 0, c.width, c.height).data };
+    })();
+    p.catch(() => demTiles.delete(url));
+    demTiles.set(url, p);
+    if (demTiles.size > 6) demTiles.delete(demTiles.keys().next().value);
+  }
+  return demTiles.get(url);
+}
+async function heightAt(lng, lat, land) {   // metres; terrarium encoding: (R * 256 + G + B / 256) - 32768
+  if (Math.abs(lat) > 85) return null;
+  const z = land ? DEM.maxzoom : 7, n = 2 ** z, s = Math.sin(lat * Math.PI / 180);
+  const xf = (lng + 180) / 360 * n, yf = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
+  const x = Math.floor(xf), y = Math.floor(yf);
+  const t = await demTile((land ? DEM.tiles[0] : BATHY).replace('{z}', z).replace('{x}', x).replace('{y}', y));
+  const cx = Math.floor((xf - x) * t.w), cy = Math.floor((yf - y) * t.h), vals = [];
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {   // median of 3x3: robust to the canvas noise some privacy modes add
+    const px = Math.max(0, Math.min(t.w - 1, cx + dx)), py = Math.max(0, Math.min(t.h - 1, cy + dy)), i = (py * t.w + px) * 4;
+    vals.push(t.px[i] * 256 + t.px[i + 1] + t.px[i + 2] / 256 - 32768);
+  }
+  return vals.sort((a, b) => a - b)[4];
+}
+function plainRow(color, k, v, sub = '') {
+  return `<div class="row"><span class="k"><i style="background:${color}"></i>${esc(k)}</span><span class="v plain">${esc(v)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></div>`;
+}
+function elevHTML() {
+  const e = here?.elev;
+  if (e == null || !Number.isFinite(e)) return '';
+  const m = Math.round(e), fmt = x => Math.abs(x).toLocaleString('en-IN');
+  if (!here.land) return m < -5 ? plainRow('#0c4a6e', 'Sea depth', `About ${fmt(m)} m`, 'Approximate, from a 1.8 km ocean depth grid (ETOPO1)') : '';
+  return plainRow('#92400e', 'Height', `${fmt(m)} m ${m >= 0 ? 'above' : 'below'} sea level`, `About ${fmt(Math.round(m * 3.28084))} ft · from 30 m elevation data`);
 }
 
 function hint() {
@@ -192,7 +437,7 @@ function select(key, fid) {          // key = layer id, or "village--<part>" for
 
 /* ------------------------------------------------------------------ what's here */
 async function lookup(lng, lat) {
-  const hits = {};
+  const hits = {}, checked = new Set();     // checked: layers whose tile for this spot was read (an empty sea tile = high seas)
   await Promise.all(LAYERS.flatMap(L => L.keys.map(async key => {
     try {
       const p = PM[key];
@@ -200,12 +445,13 @@ async function lookup(lng, lat) {
       if (lng < h.minLon || lng > h.maxLon || lat < h.minLat || lat > h.maxLat) return;
       const t = MVT.tileAt(lng, lat, h.maxZoom);
       const r = await p.getZxy(t.z, t.x, t.y);
+      checked.add(L.id);
       if (!r || !r.data) return;
-      const found = MVT.hits(r.data, L.id, t);
+      const found = MVT.hits(r.data, L.id, t).sort((a, b) => (a.props.rank ?? 0) - (b.props.rank ?? 0));   // sea zones overlap: most specific first
       if (found.length && !hits[L.id]) hits[L.id] = { ...found[0], key };
     } catch (e) { console.warn('lookup', key, e); }
   })));
-  return hits;
+  return { hits, checked };
 }
 
 async function showHere(ll, opts = {}) {
@@ -213,17 +459,29 @@ async function showHere(ll, opts = {}) {
   ll = { lng: ((ll.lng + 540) % 360) - 180, lat: ll.lat };
   $('#results').hidden = true; closePanel();
   openSheet('<div class="loading">Looking up this spot…</div>');
-  const hits = await lookup(ll.lng, ll.lat);
+  const landHeight = heightAt(ll.lng, ll.lat, true).catch(() => null);   // in parallel with the boundary lookup
+  const { hits, checked } = await lookup(ll.lng, ll.lat);
   if (my !== sheetSeq) return;
   const top = LEVELS.find(id => hits[id]);
-  here = { ll, hits, title: top ? hits[top].props.name : 'Unmapped area' };
+  const caspian = ll.lng > 46 && ll.lng < 56 && ll.lat > 36 && ll.lat < 48;   // an inland sea: not part of the maritime zone data
+  const high = !top && !hits.sea && checked.has('sea') && !caspian;       // at sea, outside every country's zones
+  here = { ll, hits, land: !!top, high, elev: undefined,
+    title: top ? hits[top].props.name : hits.sea ? hits.sea.props.name : high ? 'High seas' : 'Unmapped area' };
   const z = map ? map.getZoom() : 99;
-  const pick = LEVELS.find(id => hits[id] && visible.has(id) && z >= BY[id].minzoom - 0.5) || top;
+  const pick = LEVELS.find(id => hits[id] && visible.has(id) && z >= BY[id].minzoom - 0.5) || top || (hits.sea ? 'sea' : null);
   select(pick ? hits[pick].key : null, pick ? hits[pick].id : 0);
   if (!opts.keepView && map && map.getZoom() < 4) map.easeTo({ center: ll, zoom: 6 });
   renderHere();
   setHash({ at: `${ll.lat.toFixed(5)},${ll.lng.toFixed(5)}`, sel: null, n: null });
+  const e = top ? await landHeight : await heightAt(ll.lng, ll.lat, false).catch(() => null);
+  if (my !== sheetSeq) return;
+  here.elev = e;
+  const row = $('#elevRow');
+  if (row) row.innerHTML = elevHTML();
 }
+
+// rows shown for a spot: sea zones only when the spot is not on land (the zones' coastal edges are approximate)
+const shownRows = h => ROWS.filter(id => h.hits[id] && !(id === 'sea' && h.land));
 
 function chainText(id, p) {
   const parts = { village: [p.taluk, p.district, p.state], taluk: [p.district, p.state], district: [p.state], state: [p.country] }[id] || [];
@@ -242,7 +500,7 @@ function rowHTML(id, h) {
   if (id === 'pin' && p.office) extra.push(p.office);
   if (id === 'ward' && p.city) extra.push(p.city);
   if (p.note) extra.push(p.note);
-  return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc(L.label)}</span>
+  return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc(id === 'sea' ? 'Sea zone' : L.label)}</span>
     <span class="v" data-show="${h.key}:${h.id}" role="button" tabindex="0">${esc(p.name)}${extra.length ? `<small>${esc(extra.join(' · '))}</small>` : ''}</span>
     ${L.export ? `<button class="dl" data-dl="${id}:${h.id}:kml" aria-label="Download ${esc(L.label)} boundary as KML">KML</button>` : ''}</div>`;
 }
@@ -252,10 +510,13 @@ function renderHere() {
   const top = LEVELS.find(id => hits[id]);
   const inKA = /karnataka/i.test(hits.state?.props.name || '');
   const saved = isSaved(ll);
+  const sub = top ? chainText(top, hits[top].props)
+    : hits.sea ? `Sea${hits.sea.props.country ? ` · ${hits.sea.props.country}` : ''}`
+    : here.high ? 'International waters' : 'No boundary data for this spot';
   openSheet(`
     <h2 class="sh-title">${esc(here.title)}</h2>
-    <div class="sh-sub">${esc(top ? chainText(top, hits[top].props) : 'No boundary data for this spot')}</div>
-    <div class="rows">${ROWS.filter(id => hits[id]).map(id => rowHTML(id, hits[id])).join('')}</div>
+    <div class="sh-sub">${esc(sub)}</div>
+    <div class="rows">${shownRows(here).map(id => rowHTML(id, hits[id])).join('')}${here.high ? plainRow(BY.sea.color, 'Sea zone', 'High seas', 'Beyond every country’s 200-nautical-mile zone: open to all') : ''}<div id="elevRow">${elevHTML()}</div></div>
     <div class="actions">
       <button data-act="share">${ICON.share}Share</button>
       <button data-act="save" aria-pressed="${saved}">${ICON.star}${saved ? 'Saved' : 'Save'}</button>
@@ -456,7 +717,7 @@ function closeSheet() { $('#sheet').hidden = true; }
 function setVisible(id, on) {
   on ? visible.add(id) : visible.delete(id);
   store.set('visible', [...visible]);
-  if (map) for (const k of BY[id].keys) for (const p of ['f_', 'l_', 'h_', 'n_']) if (map.getLayer(p + k)) map.setLayoutProperty(p + k, 'visibility', on ? 'visible' : 'none');
+  if (map) for (const l of map.getStyle().layers) if (BY[id].keys.includes(l.metadata?.['bm:key'])) map.setLayoutProperty(l.id, 'visibility', on ? 'visible' : 'none');
   hint();
 }
 function layersPanel() {
@@ -466,6 +727,7 @@ function layersPanel() {
   openPanel(`<h2>Layers</h2>
     <h3>Borders</h3>${LAYERS.filter(l => l.kind === 'level').map(item).join('')}
     <h3>Overlays</h3>${LAYERS.filter(l => l.kind === 'overlay').map(item).join('') || '<p>None built yet.</p>'}
+    <h3>Map views</h3>${VIEWS.map(v => `<label><input type="checkbox" data-view="${v.id}" ${views.has(v.id) ? 'checked' : ''}>${esc(v.label)}</label>`).join('')}
     <h3>Base map</h3>${radio('streets', 'Streets (OpenStreetMap)')}${radio('satellite', 'Satellite (Sentinel-2, 2016)')}${radio('none', 'Borders only')}`);
 }
 function aboutPanel() {
@@ -473,9 +735,12 @@ function aboutPanel() {
   const counts = BUILD.counts || {};
   const n = id => (counts[id] ? Number(counts[id]).toLocaleString('en-IN') : null);
   openPanel(`<h2>Boundary Maps</h2>
-    <p>Borders that change as you zoom: country, state, district, taluk and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits and Bengaluru wards. Tap anywhere to see every jurisdiction for that spot.</p>
+    <p>Borders that change as you zoom: country, state, district, taluk and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits, Bengaluru wards and sea borders. Tap anywhere, on land or at sea, to see every jurisdiction for that spot and its height above sea level.</p>
+    <p>Map views (Layers button) show roads with highway numbers, railways and stations, rivers and lakes, and terrain with contour lines and 3D.</p>
     <p>${[['village', 'villages'], ['taluk', 'taluks / tehsils'], ['district', 'districts'], ['ac', 'assembly constituencies'], ['pin', 'PIN code areas']].filter(([id]) => n(id)).map(([id, t]) => `<b>${n(id)}</b> ${t}`).join(' · ')}</p>
-    <h3>Data sources</h3><ul>${src}<li>Base map © OpenStreetMap contributors, OpenFreeMap</li></ul>
+    <h3>Data sources</h3><ul>${src}<li>Base map, roads, railways and water © OpenStreetMap contributors, OpenFreeMap</li>
+      <li>Heights and terrain: Mapterhorn (Copernicus GLO-30 DEM © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA); contour lines drawn with maplibre-contour</li>
+      <li>Sea depth: Mapzen terrain tiles on AWS Open Data (ETOPO1, NOAA)</li></ul>
     <p>India's outline follows the Survey of India. Borders are indicative and must not be used for legal purposes. Data updated ${esc((BUILD.built || '').slice(0, 10) || '—')}.</p>
     <h3>Help improve it</h3>
     <p><a href="https://github.com/${REPO}" target="_blank" rel="noopener">Source code and data pipeline on GitHub</a> · <a href="https://github.com/${REPO}/issues/new" target="_blank" rel="noopener">Report a problem</a></p>`);
@@ -513,7 +778,7 @@ async function share(title) {
 }
 function issueURL() {
   const { ll, hits } = here;
-  const lines = ROWS.filter(id => hits[id]).map(id => `- ${BY[id].label}: ${hits[id].props.name}`).join('\n');
+  const lines = shownRows(here).map(id => `- ${BY[id].label}: ${hits[id].props.name}`).join('\n');
   const body = `**Where:** ${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)}\n**Link:** ${location.href}\n\n**What the map shows here:**\n${lines}\n\n**What is wrong, and what should it be?**\n\n`;
   return `https://github.com/${REPO}/issues/new?title=${encodeURIComponent(`Wrong border near ${here.title}`)}&body=${encodeURIComponent(body)}`;
 }
@@ -531,7 +796,7 @@ function followHash() {
     const [lat, lng] = q.at.split(',').map(Number);
     if (Number.isFinite(lat) && Number.isFinite(lng)) {
       const mz = (q.map || '').split('/');
-      if (map && mz.length === 3) map.jumpTo({ zoom: +mz[0], center: [+mz[2], +mz[1]] });
+      if (map && mz.length >= 3) map.jumpTo({ zoom: +mz[0], center: [+mz[2], +mz[1]] });
       showHere({ lng, lat }, { keepView: true });
     }
   } else if (q.sel) {
@@ -566,6 +831,7 @@ function bindUI() {
   $('#panel').addEventListener('change', async e => {
     const t = e.target;
     if (t.dataset.layer) setVisible(t.dataset.layer, t.checked);
+    if (t.dataset.view) { await setView(t.dataset.view, t.checked); if (t.dataset.view === '3d' && !$('#panel').hidden) layersPanel(); }
     if (t.name === 'base' && map) { base = t.value; store.set('base', base); map.setStyle(await buildStyle()); }
   });
   $('#sheet').addEventListener('click', e => {

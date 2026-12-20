@@ -1,0 +1,175 @@
+"""Browser test of the app at phone size, with every outside service replaced by synthetic data:
+OpenFreeMap (base style, OpenStreetMap tiles, fonts), Mapterhorn and AWS elevation tiles, unpkg scripts.
+
+setup (once):
+  pip install playwright numpy pillow && python -m playwright install chromium
+  npm install --prefix tests maplibre-gl@4.7.1 pmtiles@3.2.1 maplibre-contour@0.2.0
+  python tests/make_osm_sample.py
+  python tests/make_sea_sample.py build/raw && python pipeline/build.py --villages KARNATAKA,KERALA --police Karnataka
+  bash pipeline/fetch_fonts.sh
+run:
+  python tests/test_app.py          # prints checks; screenshots in tests/out/
+Synthetic terrain: 900 m everywhere with a 1,500 m hill at Nandi Hills (13.37, 77.68). Sea depth: 2,500 m everywhere."""
+import asyncio, io, re, subprocess, sys, time
+from pathlib import Path
+import numpy as np
+from PIL import Image
+from playwright.async_api import async_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+T = ROOT / "tests"
+NM = T / "node_modules"
+OUT = T / "out"
+PORT = 8797
+SCRIPTS = {"maplibre-gl.js": NM / "maplibre-gl/dist/maplibre-gl.js", "maplibre-gl.css": NM / "maplibre-gl/dist/maplibre-gl.css",
+           "pmtiles.js": NM / "pmtiles/dist/pmtiles.js", "index.min.js": NM / "maplibre-contour/dist/index.min.js"}
+STREETS = {"version": 8, "glyphs": "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+           "sources": {"openmaptiles": {"type": "vector", "url": "https://tiles.openfreemap.org/planet"}},
+           "layers": [{"id": "background", "type": "background", "paint": {"background-color": "#f8f4f0"}},
+                      {"id": "water", "type": "fill", "source": "openmaptiles", "source-layer": "water", "paint": {"fill-color": "#a0c8f0"}},
+                      {"id": "road", "type": "line", "source": "openmaptiles", "source-layer": "transportation", "paint": {"line-color": "#fff", "line-width": 2}},
+                      {"id": "boundary", "type": "line", "source": "openmaptiles", "source-layer": "boundary", "paint": {"line-color": "#999"}}]}
+EMPTY_PNG = io.BytesIO(); Image.new("RGBA", (1, 1)).save(EMPTY_PNG, "PNG"); EMPTY_PNG = EMPTY_PNG.getvalue()
+FAIL = []
+
+
+def check(ok, what):
+    print(("PASS " if ok else "FAIL ") + what)
+    if not ok:
+        FAIL.append(what)
+
+
+def terrarium(z, x, y, size, height, fmt):
+    n, i = 2 ** z, (np.arange(size) + 0.5) / size
+    lng = (x + i) / n * 360 - 180
+    lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (y + i) / n))))
+    LNG, LAT = np.meshgrid(lng, lat)
+    v = height(LAT, LNG) + 32768
+    rgb = np.dstack([np.floor(v / 256), np.floor(v) % 256, np.floor((v - np.floor(v)) * 256)]).astype("uint8")
+    buf = io.BytesIO()
+    Image.fromarray(rgb, "RGB").save(buf, fmt, **({"lossless": True} if fmt == "WEBP" else {}))
+    return buf.getvalue()
+
+
+def hill(lat, lng):
+    return 900 + 600 * np.exp(-((lat - 13.37) ** 2 + (lng - 77.68) ** 2) / (2 * 0.04 ** 2))
+
+
+async def routes(pg):
+    async def unpkg(r):
+        u = r.request.url.split("?")[0]
+        for k, v in SCRIPTS.items():
+            if u.endswith(k):
+                return await r.fulfill(path=v)
+        await r.abort()
+
+    async def ofm(r):
+        u = r.request.url
+        if "/styles/" in u:
+            return await r.fulfill(json=STREETS)
+        if u.endswith("/planet"):
+            return await r.fulfill(json={"tilejson": "3.0.0", "tiles": ["https://tiles.openfreemap.org/t/{z}/{x}/{y}.pbf"], "minzoom": 0, "maxzoom": 14})
+        m = re.search(r"/t/(\d+)/(\d+)/(\d+)\.pbf", u)
+        if m:
+            f = T / "fixtures/osm_tiles" / m[1] / m[2] / f"{m[3]}.pbf"
+            return await r.fulfill(body=f.read_bytes() if f.exists() else b"", content_type="application/x-protobuf")
+        m = re.search(r"/fonts/[^/]+/(\d+-\d+)\.pbf", u)
+        if m:
+            return await r.fulfill(path=ROOT / "web/fonts/Noto Sans Regular" / f"{m[1]}.pbf")
+        await r.abort()
+
+    async def dem(r):
+        z, x, y = map(int, re.search(r"/(\d+)/(\d+)/(\d+)\.webp", r.request.url).groups())
+        await r.fulfill(body=terrarium(z, x, y, 512, hill, "WEBP"), content_type="image/webp", headers={"Access-Control-Allow-Origin": "*"})
+
+    async def bathy(r):
+        z, x, y = map(int, re.search(r"/(\d+)/(\d+)/(\d+)\.png", r.request.url).groups())
+        await r.fulfill(body=terrarium(z, x, y, 256, lambda la, lo: la * 0 - 2500, "PNG"), content_type="image/png", headers={"Access-Control-Allow-Origin": "*"})
+
+    await pg.route("https://unpkg.com/**", unpkg)
+    await pg.route("https://tiles.openfreemap.org/**", ofm)
+    await pg.route("https://tiles.maps.eox.at/**", lambda r: r.fulfill(body=EMPTY_PNG, content_type="image/png"))
+    await pg.route("https://tiles.mapterhorn.com/**", dem)
+    await pg.route("https://s3.amazonaws.com/**", bathy)
+
+
+def pixels(path, rgb, tol=40):
+    a = np.asarray(Image.open(path).convert("RGB")).astype(int)
+    return int((np.abs(a - np.array(rgb)).sum(axis=2) < tol).sum())
+
+
+async def sheet_at(pg, at, wait_height=True):
+    lat, lng = at.split(",")
+    await pg.goto(f"http://localhost:{PORT}/?r={at}#map=9/{lat}/{lng}&at={at}")
+    if wait_height:
+        await pg.wait_for_selector("#elevRow .row", timeout=30000)
+    else:
+        await pg.wait_for_timeout(4000)
+    return (await pg.inner_text("#sheetBody")).replace("\n", " | ")
+
+
+async def main():
+    OUT.mkdir(exist_ok=True)
+    srv = subprocess.Popen([sys.executable, str(ROOT / "pipeline/serve.py"), str(PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.5)
+    try:
+        async with async_playwright() as p:
+            b = await p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])
+            pg = await (await b.new_context(viewport={"width": 400, "height": 860})).new_page()
+            errors = []
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            await routes(pg)
+            await pg.goto(f"http://localhost:{PORT}/#map=11.6/13.0/77.62")
+            await pg.wait_for_timeout(4000)
+            await pg.click("#layersBtn")
+            for v in ("roads", "rail", "water"):
+                await pg.check(f'[data-view="{v}"]')
+            await pg.click("#layersBtn")
+            await pg.wait_for_timeout(2500)
+            await pg.screenshot(path=OUT / "views.png")
+            check(pixels(OUT / "views.png", (234, 88, 12)) > 500, "roads view draws the national highway in orange")
+            check(pixels(OUT / "views.png", (124, 58, 237)) > 100, "railway view draws the metro line in purple")
+            await pg.click("#layersBtn"); await pg.check('[data-view="terrain"]'); await pg.wait_for_timeout(500); await pg.click("#layersBtn")
+            await pg.evaluate("location.hash='#map=12.3/13.37/77.68'")
+            await pg.wait_for_timeout(5000)
+            await pg.screenshot(path=OUT / "terrain.png")
+            # contour lines are semi-transparent brown: on this test's light background they blend to about (190, 160, 127)
+            check(pixels(OUT / "terrain.png", (190, 160, 127), 45) > 200, "terrain view draws contour lines")
+            await pg.click("#layersBtn"); await pg.check('[data-view="3d"]'); await pg.wait_for_timeout(500); await pg.click("#layersBtn")
+            await pg.wait_for_timeout(3000)
+            check(await pg.locator(".maplibregl-ctrl-compass").count() == 1, "3D shows the compass")
+            check(re.search(r"#map=[\d.]+/[\d.]+/[\d.]+/[-\d.]+/[1-9]", await pg.evaluate("location.hash")) is not None, "3D tilts the map")
+            await pg.click("#layersBtn"); await pg.uncheck('[data-view="3d"]'); await pg.click("#layersBtn"); await pg.wait_for_timeout(1500)
+            check(await pg.locator(".maplibregl-ctrl-compass").count() == 0, "turning 3D off removes the compass")
+            t = await sheet_at(pg, "13.37000,77.68000")
+            check("1,500 m above sea level" in t, f"height on a hill top: {t[:60]}…")
+            t = await sheet_at(pg, "9.95000,76.10000")
+            check(t.startswith("Territorial sea of India") and "About 2,500 m" in t, f"territorial sea + depth: {t[:70]}…")
+            t = await sheet_at(pg, "9.00000,75.50000")
+            check(t.startswith("Exclusive Economic Zone of India"), f"EEZ: {t[:50]}…")
+            t = await sheet_at(pg, "3.00000,70.00000")
+            check(t.startswith("High seas"), f"high seas: {t[:40]}…")
+            await pg.goto(f"http://localhost:{PORT}/?r=sea#map=7.2/9.6/79.0")
+            await pg.wait_for_timeout(4000)
+            await pg.screenshot(path=OUT / "sea.png")
+            check(pixels(OUT / "sea.png", (3, 105, 161), 50) > 300, "sea borders draw the India–Sri Lanka line")
+            await pg.click("#layersBtn"); await pg.uncheck('[data-layer="sea"]'); await pg.click("#layersBtn"); await pg.wait_for_timeout(1200)
+            await pg.screenshot(path=OUT / "sea_off.png")
+            check(pixels(OUT / "sea_off.png", (3, 105, 161), 50) == 0, "the Sea borders switch hides every sea line")
+            check(not errors, f"no page errors {errors[:2]}")
+            await b.close()
+
+            b = await p.chromium.launch(args=["--disable-webgl", "--disable-3d-apis"])
+            pg = await b.new_page(viewport={"width": 400, "height": 860})
+            await routes(pg)
+            t = await sheet_at(pg, "9.95000,76.10000")
+            check("Territorial sea of India" in t and "About 2,500 m" in t, "without WebGL: sea zone and depth still work")
+            await b.close()
+    finally:
+        srv.kill()
+    print(f"\n{len(FAIL)} failed" if FAIL else "\nall passed")
+    sys.exit(1 if FAIL else 0)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

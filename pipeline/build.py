@@ -48,6 +48,15 @@ POLICE = {  # state -> (release asset, police-station name column); polygons pub
     "Delhi": ("GSDL_DL_Police_Station_Boundaries", "POL_STN_NM"),
     "Rajasthan": ("Rajdharaa_RJ_Police_Thana_Boundary", "NAME"),
 }
+# Marine Regions Maritime Boundaries v12 (Flanders Marine Institute, CC BY 4.0), read from its WFS
+MR_WFS = "https://geo.vliz.be/geoserver/MarineRegions/wfs?service=WFS&version=1.0.0&request=GetFeature&outputFormat=application/json"
+SEA_ZONES = [  # (WFS layer, rank: most specific first, zone, name, what it means)
+    ("eez_internal_waters", 0, "internal", "Internal waters of {c}", "Inside the baselines (bays, gulfs, ports): under full sovereignty, like land"),
+    ("eez_12nm", 1, "territorial", "Territorial sea of {c}", "Up to 12 nautical miles (22 km) from the baseline: the country's sovereign waters"),
+    ("eez_24nm", 2, "contiguous", "Contiguous zone of {c}", "12 to 24 nautical miles out: customs, immigration, tax and pollution laws apply"),
+    ("eez", 3, "eez", "Exclusive Economic Zone of {c}", "Up to 200 nautical miles (370 km): rights to fish, oil, gas and the seabed"),
+]
+EXTRA = {}  # layer id -> {tile layer name: GeoDataFrame}: more layers written into the same .pmtiles file
 REPORT = {"started": datetime.now(timezone.utc).isoformat(timespec="seconds"), "layers": {}, "warnings": []}
 
 
@@ -69,7 +78,9 @@ def fetch(name: str, url: str | None = None) -> Path:
     url = url or URLS[name]
     log("download", url)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    subprocess.run(["curl", "-fsSL", "--retry", "4", "--retry-delay", "5", "-o", str(tmp), url], check=True)
+    # --compressed: the Marine Regions WFS sends gzip if asked; --speed-*: give up on a stalled server instead of hanging the job
+    subprocess.run(["curl", "-fsSL", "--compressed", "--retry", "4", "--retry-delay", "5", "--speed-limit", "1000", "--speed-time", "300",
+                    "-o", str(tmp), url], check=True)
     tmp.replace(dest)
     return dest
 
@@ -238,6 +249,84 @@ def build_ward(args):
                              "code": w.LGD_WardCode.fillna(0).astype(int).astype(str)}, geometry=w.geometry, crs=4326)
 
 
+def mr_url(layer: str, fields: list) -> str:
+    return f"{MR_WFS}&typeName=MarineRegions:{layer}&propertyName={','.join(fields + ['the_geom'])}"
+
+
+def line_style(t: str) -> str:
+    """Group Marine Regions line types into the few styles the app draws."""
+    t = (t or "").lower()
+    if "baseline" in t:
+        return "baseline"
+    if "200" in t:
+        return "limit"
+    if "unsettled" in t:
+        return "unsettled"
+    if "joint" in t:
+        return "joint"
+    if "treaty" in t or "court" in t or "agreed" in t:
+        return "agreed"
+    return "median"  # median lines, unilateral claims, connection lines
+
+
+def build_sea(args):
+    """Sea zones (polygons, for "whose waters is this?") plus maritime boundary lines (drawn on the map).
+    Zones overlap on purpose: the territorial sea lies inside the EEZ. 'rank' tells the app which is most specific."""
+    zones = []
+    for layer, rank, zone, pattern, note in SEA_ZONES:
+        fields = ["mrgid", "geoname", "pol_type", "territory1", "sovereign1"] + (["sovereign2", "sovereign3"] if layer == "eez" else [])
+        try:
+            z = clean(gpd.read_file(fetch(f"mr_{layer}.geojson", mr_url(layer, fields)), engine="pyogrio"))
+        except Exception as e:
+            warn(f"sea {layer}: {type(e).__name__}: {e}")
+            continue
+        # ~50 m: plenty for the open sea; along the coast the land layers sit on top anyway
+        z["geometry"] = shapely.simplify(z.geometry.values, 0.0005, preserve_topology=True)
+        z = clean(z)
+        sov, ter = z.sovereign1.map(tidy), z.territory1.map(tidy)
+        where = [f"{s} ({t})" if t and t != s else s for s, t in zip(sov, ter)]
+        name, notes, country = [pattern.format(c=w) for w in where], [note] * len(z), list(sov)
+        alt = [f"{w} territorial sea" for w in where] if zone == "territorial" else [""] * len(z)
+        if zone == "eez":
+            for i, kind in enumerate(z.pol_type.fillna("200NM")):
+                if kind == "200NM":
+                    alt[i] = f"{where[i]} EEZ"
+                    continue
+                name[i] = tidy(z.geoname.iloc[i])
+                notes[i] = "Claimed by more than one country" if "claim" in kind.lower() else "Shared by agreement between countries"
+                country[i] = " / ".join(x for x in (z.sovereign1.iloc[i], z.sovereign2.iloc[i], z.sovereign3.iloc[i]) if isinstance(x, str) and x)
+        zones.append(gpd.GeoDataFrame({"name": name, "alt": alt, "zone": zone, "rank": rank, "country": country, "note": notes,
+                                       "code": pd.to_numeric(z.mrgid, errors="coerce").fillna(0).astype(int)}, geometry=z.geometry, crs=4326))
+        log(f"sea {layer}: {len(z)} zones")
+    if not zones:
+        raise RuntimeError("no Marine Regions data")
+    sea = pd.concat(zones, ignore_index=True)
+    foreign = sea["country"] != "India"  # other countries' waters never cover land inside India's official outline
+    sea = pd.concat([sea[~foreign], cut_out_india(sea[foreign].copy())], ignore_index=True)
+    sea["_nolabel"] = sea["rank"] != 3   # label only the EEZs; the 12/24 nm bands would repeat along every coast
+    REPORT.setdefault("notes", {})["sea zones"] = sea["zone"].value_counts().to_dict()
+
+    try:
+        ln = gpd.read_file(fetch("mr_eez_boundaries.geojson", mr_url("eez_boundaries", ["line_name", "line_type", "doc_date"])), engine="pyogrio")
+        ln = ln.set_crs("EPSG:4326", allow_override=True)
+        ln = ln[ln.geometry.notna() & ~ln.geometry.is_empty]
+        kind = ln.line_type.fillna("")
+        ln, kind = ln[~kind.str.contains("normal baseline", case=False)], kind[~kind.str.contains("normal baseline", case=False)]
+        style = kind.map(line_style)
+        year = pd.to_datetime(ln.doc_date.astype(str).str.slice(0, 10), errors="coerce").dt.year
+        agreed = style == "agreed"
+        label = ~kind.str.contains("connection", case=False) & (style != "baseline")
+        lines = gpd.GeoDataFrame({"name": ln.line_name.map(tidy).where(label, ""), "type": kind, "style": style,
+                                  "year": year.where(agreed).fillna(0).astype(int).astype(str).replace("0", "")},
+                                 geometry=shapely.simplify(ln.geometry.values, 0.0003), crs=4326)
+        EXTRA["sea"] = {"sea_lines": lines}
+        REPORT["notes"]["sea line types"] = kind.value_counts().to_dict()
+        log(f"sea lines: {len(lines)}")
+    except Exception as e:
+        warn(f"sea lines: {type(e).__name__}: {e}")
+    return sea
+
+
 def guess_name_col(df: pd.DataFrame) -> str:
     cols = [c for c in df.columns if c != "geometry" and pd.api.types.is_string_dtype(df[c])]
     def score(c):
@@ -275,7 +364,8 @@ def build_police(args):
 
 
 BUILDERS = {"country": build_country, "state": build_state, "district": build_district, "taluk": build_taluk,
-            "village": build_village, "ac": build_ac, "pc": build_pc, "pin": build_pin, "police": build_police, "ward": build_ward}
+            "village": build_village, "ac": build_ac, "pc": build_pc, "pin": build_pin, "police": build_police, "ward": build_ward,
+            "sea": build_sea}
 CORE = {"country", "state", "district", "taluk"}
 
 
@@ -313,12 +403,13 @@ def write_labels(gdf: gpd.GeoDataFrame, path: Path):
     write_geojsonl(pts, path)
 
 
-def tippecanoe(lid: str, src: Path, labels: Path, out: Path):
+def tippecanoe(lid: str, src: Path, labels: Path, out: Path, extra: dict | None = None):
     L = LAYERS[lid]
     zmin, zmax = L["tiles"]
     cmd = ["tippecanoe", "-q", "-f", "-o", str(out), f"-Z{zmin}", f"-z{zmax}",
            "-L", json.dumps({"file": str(src), "layer": lid}),
            "-L", json.dumps({"file": str(labels), "layer": f"{lid}_label"}),
+           *[a for name, path in (extra or {}).items() for a in ("-L", json.dumps({"file": str(path), "layer": name}))],
            "--use-attribute-for-id=fid", "--detect-shared-borders", "--coalesce-densest-as-needed",
            "--simplification=2", "-r1", "-P"]   # -r1: keep every label point at every zoom (MapLibre handles collisions)
     subprocess.run(cmd, check=True)
@@ -414,9 +505,14 @@ def main():
             for part, sub in groups:
                 key = f"{lid}--{part}" if part else lid
                 src, lab = CLEAN / f"{key}.geojsonl", CLEAN / f"{key}_label.geojsonl"
+                nolabel = sub.pop("_nolabel").values if "_nolabel" in sub else None
                 write_geojsonl(sub, src)
-                write_labels(sub, lab)
-                tippecanoe(lid, src, lab, WEB / "tiles" / f"{key}.pmtiles")
+                write_labels(sub if nolabel is None else sub[~nolabel], lab)
+                extra = {}
+                for name, eg in EXTRA.get(lid, {}).items():
+                    extra[name] = CLEAN / f"{key}__{name}.geojsonl"
+                    write_geojsonl(eg, extra[name])
+                tippecanoe(lid, src, lab, WEB / "tiles" / f"{key}.pmtiles", extra)
                 sizes[key] = mb(WEB / "tiles" / f"{key}.pmtiles")
                 if LAYERS[lid].get("search"):
                     for row in search_rows(lid, sub, part):
@@ -463,6 +559,8 @@ def write_report():
         lines.append(f"| {lid} | {r.get('features', '')} | {r.get('pmtiles_mb', '')} | {r.get('seconds', '')} | {r.get('error', ', '.join(r.get('columns', [])))} |")
         if r.get("files"):
             lines.append(f"| ↳ files | | {json.dumps(r['files'])} | | |")
+    for k, v in REPORT.get("notes", {}).items():
+        lines += ["", f"{k}: `{json.dumps(v, ensure_ascii=False)}`"]
     if REPORT.get("police_name_columns"):
         lines += ["", "police name columns: `" + json.dumps(REPORT["police_name_columns"]) + "`"]
     if REPORT["warnings"]:

@@ -78,3 +78,6 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .maplibregl-ctrl-group:has(.maplibregl-ctrl-geolocate){display:none}
 .maplibregl-ctrl-bottom-left{bottom:calc(env(safe-area-inset-bottom) + 0px)}
 #hint{bottom:calc(36px + env(safe-area-inset-bottom))}
+.row .v.plain{cursor:default}
+.maplibregl-ctrl-bottom-right .maplibregl-ctrl-group:not(:has(.maplibregl-ctrl-geolocate)){margin-bottom:6px}
+body:has(.maplibregl-ctrl-attrib.maplibregl-compact-show) #hint{bottom:calc(62px + env(safe-area-inset-bottom))}

@@ -10,6 +10,9 @@
 - **Search that outlines.** Type a village, taluk, district, constituency or 6-digit PIN code. The map flies there and outlines the border. Add a district after a comma to narrow it down, e.g. `Hosur, Krishnagiri`.
 - **Download a border** as KML (opens in Google Earth or Google My Maps) or GeoJSON, for districts, taluks, constituencies, police stations and wards.
 - **Share a link** to a spot or a boundary, **save places** on your device, and **measure** distance and area (in km², hectares, acres and guntas).
+- **Sea borders.** Territorial sea (12 nautical miles), contiguous zone (24 nm), Exclusive Economic Zone (200 nm) and the boundary lines between countries, such as the India–Sri Lanka line in the Palk Strait, with treaty years. Tap the sea to see whose waters it is, or "High seas" beyond every country's zone.
+- **Map views** (Layers button): roads with highway numbers (NH, SH, expressways), railways and stations, rivers, lakes and tanks, and terrain with hill shading, contour lines in metres and 3D tilt.
+- **Height on tap.** The sheet shows the height above sea level for any spot on land, and the approximate sea depth offshore.
 - **Report a wrong border** in one tap. It opens a pre-filled GitHub issue.
 - Works as an installable app (PWA). India's outline follows the Survey of India.
 
@@ -17,6 +20,9 @@
 | Layer | Coverage | Source |
 |---|---|---|
 | Country, state | World (Natural Earth); India from the Survey of India | DataMeet / ramSeraph, Natural Earth |
+| Sea borders | World oceans | Marine Regions Maritime Boundaries v12 (CC BY 4.0) |
+| Roads, railways, water | World | OpenStreetMap via OpenFreeMap |
+| Terrain and heights | World (30 m) | Mapterhorn (Copernicus GLO-30 DEM); sea depth from ETOPO1 |
 | District, taluk/tehsil | All of India (current LGD boundaries, ~785 districts, ~6,470 sub-districts) | LGD / Bharat Maps via DataMeet |
 | Village | ~585,000 villages, all states except HP, J&K, Sikkim and the North-East hill states (missing in the source) | LGD / Bharat Maps via DataMeet |
 | Assembly / Lok Sabha constituency | All of India (some states pre-delimitation) | LGD / ECI via DataMeet |

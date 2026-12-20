@@ -1,7 +1,7 @@
 # Boundary Maps: notes for Claude Code
 
 ## Goal
-A Google-Maps-like web app (installable PWA) for India, and later the world. Administrative borders change with zoom (country → state → district → taluk/tehsil → village), and one tap answers *"which village / panchayat / taluk / district / constituency / PIN / police station / ward is this?"*. User research said that tap-for-every-jurisdiction view is the most wanted feature; protect it.
+A Google-Maps-like web app (installable PWA) for India, and later the world. Administrative borders change with zoom (country → state → district → taluk/tehsil → village), and one tap answers *"which village / panchayat / taluk / district / constituency / PIN / police station / ward is this?"*, and at sea *"whose waters is this?"*. Map views add roads with highway numbers, railways, rivers and lakes, and terrain (contours, 3D, height on tap). User research said that tap-for-every-jurisdiction view is the most wanted feature; protect it.
 
 ## Hard rules
 - **Never use Google Maps data** (tiles, API results, scraping). The base map is OpenStreetMap via OpenFreeMap; boundaries come from open datasets listed in `docs/DATA_SOURCES.md`. Add every new source there with its licence, and to the layer's `attribution` in `config/layers.json`.
@@ -19,6 +19,7 @@ pipeline/fetch_fonts.sh   downloads the label font (Noto Sans Regular glyphs, OF
 web/index.html, app.js    the app: MapLibre GL 4.7.1 + pmtiles 3.2.1 from unpkg, plain JS, no build step
 web/mvt.js                tiny vector-tile decoder + point-in-polygon for "what's here"
 web/sw.js, manifest.json  PWA
+tests/                    offline browser tests (Playwright) and synthetic sample data
 .github/workflows/build-and-deploy.yml   build data (cached between runs) and deploy to GitHub Pages
 ```
 Generated output (`build/`, `web/tiles`, `web/search`, `web/shapes`, `web/build.json`, `web/layers.json`, `web/fonts`, `web/icons/*.png`) is git-ignored and built in CI.
@@ -35,7 +36,8 @@ python pipeline/serve.py                   # http://localhost:8000
 ## How to check your work
 - **CI result:** every workflow run force-pushes `report.md`, `log-tail.txt`, `sizes.txt` and `RUN.txt` to the **`build-reports`** branch (job `report`). Read them after pushing. That is the quickest way to see what CI did.
 - **Data cache:** builds are cached under `data-<hash of build.py/requirements/layers.json>-<month>-<options>-<run id>`; pushes that only touch the app reuse the newest one. Run the workflow manually with *rebuild* to force fresh data.
-- **App:** test at phone width (~400px): tap → sheet lists every layer; search "kolar" → district outlined; search "560001" → PIN area; deep link `#map=11/12.97/77.59&at=12.97,77.59` opens the sheet; KML download opens in Google Earth.
+- **App:** test at phone width (~400px): tap → sheet lists every layer and the height; search "kolar" → district outlined; search "560001" → PIN area; deep link `#map=11/12.97/77.59&at=12.97,77.59` opens the sheet; `&at=9.95,76.10` → "Territorial sea of India" with sea depth; Layers → Map views → roads/rail/water/terrain/3D; KML download opens in Google Earth.
+- **Browser tests:** `python tests/test_app.py` (setup at the top of the file). It replaces OpenFreeMap, Mapterhorn, AWS and unpkg with synthetic data, so it runs without network access; `tests/make_sea_sample.py` lets `build.py --only sea` run offline too.
 - Bump the `?v=` cache key? Not needed: the app appends `build.json`'s `built` timestamp to data URLs.
 
 ## Conventions
@@ -43,6 +45,11 @@ python pipeline/serve.py                   # http://localhost:8000
 - Split layers: file key `village--<part>`; the app's `L.keys` lists them; search rows carry `v` = part.
 - Search shards: `web/search/<first 3 letters/digits>.json`, rows `{n, l, f, p, b|c, v?, d?}` (`d` = canonical name for alternate-spelling rows).
 - Keep `app.js` readable: plain functions, no framework, no bundler.
+- Every map layer the app adds for a boundary layer carries `metadata['bm:key']` (layer key); `setVisible()` toggles by that, so a layer may have several style layers (the sea layer has one line layer per boundary type).
+- A builder can put extra tile layers into its .pmtiles file through `EXTRA[lid] = {name: GeoDataFrame}` (the sea layer's `sea_lines`). `_nolabel` (bool column) skips a feature in `<layer>_label`.
+- `draw: "sea"` in layers.json switches on the sea drawing (tinted 12/24 nm bands, lines from `sea_lines`); `rank` orders overlapping zones in "what's here" (most specific first). `on: true` shows an overlay by default, also for people who already have saved layer settings.
+- Map views (roads, rail, water, terrain, 3D) are style layers with `metadata['bm:view']` drawn from the OpenFreeMap `openmaptiles` source; terrain and 3D rebuild the style (they add raster-dem sources and load maplibre-contour from unpkg on first use).
+- Heights: `heightAt()` decodes one terrarium tile with a 2D canvas (works without WebGL): Mapterhorn z12 on land, AWS terrain tiles z7 at sea.
 
 ## Adding a layer (checklist)
 1. Add it to `config/layers.json` (levels if it nests in the hierarchy, overlays otherwise).

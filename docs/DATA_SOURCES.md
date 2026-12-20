@@ -15,6 +15,10 @@ Every dataset must be open, credited in the app (`attribution` in `config/layers
 | PIN code area | India Post via data.gov.in (`Datagov_Pincode_Boundaries`) | release `postal` | GODL-India | 19,312 PIN areas |
 | Police station limits | K-GIS (Karnataka), TNGIS (Tamil Nadu), TRAC (Telangana), APSAC (Andhra Pradesh), i-Bhugoal (Bihar), GSDL (Delhi), Rajdharaa (Rajasthan) | release `police` | CC0 (attribute DataMeet + state portal) | Other states: not published yet |
 | City ward (Bengaluru) | BBMP 243 wards (2022 delimitation) from K-GIS | `datameet/Municipal_Spatial_Data` `Bangalore/BBMP.geojson` | CC BY-SA 2.5 India | Share-alike applies to this layer |
+| Sea borders (zones + boundary lines) | Marine Regions **Maritime Boundaries Geodatabase v12** (Flanders Marine Institute, 2023): `eez`, `eez_12nm`, `eez_24nm`, `eez_internal_waters`, `eez_boundaries` | WFS `geo.vliz.be/geoserver/MarineRegions/wfs` (GeoJSON) | CC BY 4.0, cite "Flanders Marine Institute (2023). Maritime Boundaries Geodatabase, version 12. https://doi.org/10.14284/628" | Other countries' zones are cut where they overlap India's SOI outline. Normal baselines (coastlines) are not drawn |
+| Map views: roads, railways, rivers and lakes | OpenStreetMap via OpenFreeMap vector tiles (`tiles.openfreemap.org/planet`, OpenMapTiles schema) | loaded by the browser | ODbL, © OpenStreetMap contributors | Highway numbers are OSM `ref` tags |
+| Terrain, contour lines, 3D, height on tap | Mapterhorn terrain tiles (`tiles.mapterhorn.com/{z}/{x}/{y}.webp`, terrarium, 512 px, z0–12 worldwide) built mainly from Copernicus GLO-30 | loaded by the browser | Copernicus DEM licence (free, attribution: © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 provided under COPERNICUS by the EU and ESA); full list at mapterhorn.com/attribution | Contours are drawn in the browser by `maplibre-contour` 0.2.0 (BSD-3-Clause, from unpkg). Heights are a surface model: they include trees and buildings |
+| Sea depth on tap | Mapzen terrain tiles on AWS Open Data (`s3.amazonaws.com/elevation-tiles-prod/terrarium`), ETOPO1 offshore | loaded by the browser | Open data; credit Mapzen and NOAA ETOPO1 | ~1.8 km grid, approximate |
 | Street base map | OpenStreetMap via OpenFreeMap (`tiles.openfreemap.org/styles/liberty`) | loaded by the browser | ODbL, © OpenStreetMap contributors | Its own border lines are hidden |
 | Label font | Noto Sans Regular glyphs from `protomaps/basemaps-assets` | fetched by `pipeline/fetch_fonts.sh` | SIL Open Font License 1.1 | Self-hosted so borders never depend on a font server |
 | Satellite base map | EOX Sentinel-2 cloudless **2016** | `tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/...` | CC BY 4.0 | Newer EOX mosaics are CC BY-NC-SA (non-commercial only) |
@@ -27,5 +31,5 @@ Release URL pattern: `https://github.com/ramSeraph/indian_admin_boundaries/relea
 - Ward boundaries for other cities: `datameet/Municipal_Spatial_Data` (CC BY-SA).
 - World: geoBoundaries CGAZ ADM2 and per-country ADM3+ (large; CC BY 4.0 / per boundary).
 
-## Not allowed
+## Not allowed (and why the map views use OpenStreetMap)
 Google Maps / Google Earth content of any kind, data scraped from map apps, and datasets without a clear licence. Bhoomi / Dishaank land-parcel data is not open: link out, don't copy.
