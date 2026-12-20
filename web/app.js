@@ -539,12 +539,15 @@ async function nearestPostal(ll, iso2) {
   if (!L || !iso2 || iso2 === 'IN') return null;   // India has PIN code areas
   const codes = new Set([iso2, ...(POSTAL_ALSO[iso2] || [])]), MAX = 30;
   const z = L.tiles[1], t = MVT.tileAt(ll.lng, ll.lat, z), w = 40075 * Math.cos(ll.lat * Math.PI / 180) / 2 ** z;   // tile width, km
-  let best = null;
+  // GeoNames' accuracy: 1 = position estimated from neighbouring codes (often a code for one court or company),
+  // 4 = matched to a place, 6 = centre of the area. Prefer well-placed codes; use estimated ones only if nothing else is near.
+  let best = null, any = null;
   const scan = async (dx, dy) => {
     for (const p of await tilePoints(L, z, t.x + dx, t.y + dy)) {
       if (!codes.has(p.props.cc)) continue;
-      const d = distKm(ll, p);
-      if (!best || d < best.d) best = { ...p, d, key: L.keys[0] };
+      const d = distKm(ll, p), h = { ...p, d, key: L.keys[0] }, acc = Number(p.props.acc) || 0;
+      if (!any || d < any.d) any = h;
+      if ((acc === 0 || acc >= 4) && (!best || d < best.d)) best = h;
     }
   };
   await scan(0, 0);
@@ -554,7 +557,8 @@ async function nearestPostal(ll, iso2) {
     const edge = Math.hypot(dx ? ex[dx > 0 ? 1 : 0] : 0, dy ? ey[dy > 0 ? 1 : 0] : 0);
     if (edge < (best?.d ?? MAX)) await scan(dx, dy);
   }
-  return best && best.d < MAX ? best : null;
+  const pick = best && best.d < MAX ? best : any;
+  return pick && pick.d < MAX ? pick : null;
 }
 
 /* ------------------------------------------------------------------ height and sea depth at a point */
@@ -831,7 +835,12 @@ async function search(text) {
   const nq = norm(first), filters = rest.map(norm).filter(Boolean);
   if (nq.length < 3) return null;
   const rows = await shard(nq.slice(0, 3));
-  const order = Object.fromEntries([...LAYERS, ...PLACES].map((l, i) => [l.id, i]));
+  const order = Object.fromEntries([...LAYERS.map((l, i) => [l.id, i]), ...PLACES.map(l => [l.id, LAYERS.length])]);   // places: one group
+  const ctr = viewCenter(), k = Math.cos(ctr.lat * Math.PI / 180);
+  const far = r => {   // squared distance (degrees) from the middle of the map
+    const c = r.c || (r.b && [(r.b[0] + r.b[2]) / 2, (r.b[1] + r.b[3]) / 2]);
+    return c ? ((((c[0] - ctr.lng + 540) % 360) - 180) * k) ** 2 + (c[1] - ctr.lat) ** 2 : 1e9;
+  };
   const out = [];
   for (const r of rows) {
     if (!BY[r.l]) continue;
@@ -840,7 +849,9 @@ async function search(text) {
     if (filters.length) { r._p ||= norm(r.p); if (!filters.every(f => r._p.includes(f))) continue; }
     out.push(r);
   }
-  out.sort((a, b) => (b._n === nq) - (a._n === nq) || order[a.l] - order[b.l] || a.n.length - b.n.length || a.n.localeCompare(b.n));
+  // exact names first; then by level; stations and airports by importance (i); shorter names; nearest the map
+  out.sort((a, b) => (b._n === nq) - (a._n === nq) || order[a.l] - order[b.l] || (a.i ?? 0) - (b.i ?? 0) || a.n.length - b.n.length
+    || far(a) - far(b) || a.n.localeCompare(b.n));
   return out.slice(0, 40);
 }
 function setupSearch() {
@@ -993,6 +1004,11 @@ function toggleSave() {
 
 /* ------------------------------------------------------------------ share, hash, report */
 function hashParams() { return Object.fromEntries(new URLSearchParams(location.hash.slice(1))); }
+function viewCenter() {   // the middle of the map, also without WebGL (from the link), else India
+  if (map) { const c = map.getCenter(); return { lng: c.lng, lat: c.lat }; }
+  const [, lat, lng] = (hashParams().map || '').split('/').map(Number);
+  return Number.isFinite(lat) && Number.isFinite(lng) ? { lng, lat } : { lng: 78.9, lat: 21.1 };
+}
 function setHash(upd) {
   const p = new URLSearchParams(location.hash.slice(1));
   for (const [k, v] of Object.entries(upd)) (v == null ? p.delete(k) : p.set(k, v));

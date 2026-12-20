@@ -193,10 +193,15 @@ async def main():
             await pg.wait_for_timeout(3000)
             t = (await pg.inner_text("#sheetBody")).replace("\n", " | ")
             check("IATA BLR" not in t, f"a tap near (not on) an airport is about the spot: {t[:50]}…")
-            for q, want in (("SBC", "KSR Bengaluru City Junction"), ("BLR", "Kempegowda")):
+            for q, want, first in (("Bangalore City", "KSR Bengaluru City Junction", False),   # old name (OpenStreetMap old_name)
+                                   ("Tokyo", "東京", False),                                    # English name of a non-Latin one
+                                   ("HEB", "Hebbal", True),     # same code, same rank: the one nearer the map first
+                                   ("SBC", "KSR Bengaluru City Junction", True),
+                                   ("BLR", "Kempegowda", True)):    # an international airport before a station with that code
                 await pg.fill("#q", q)
                 await pg.wait_for_timeout(1500)
-                check(want in await pg.inner_text("#results"), f"search {q} finds {want}")
+                got = await pg.inner_text('#results li[data-i="0"]' if first else "#results")
+                check(want in got, f"search {q} {'lists first' if first else 'finds'} {want}: {got[:50]}")
             await pg.click('#results li[data-i="0"]')
             await pg.wait_for_timeout(3000)
             check("poi=airport:" in await pg.evaluate("location.hash"), "a picked airport gets a shareable link")

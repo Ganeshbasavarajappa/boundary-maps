@@ -446,6 +446,18 @@ def overture_stations() -> pd.DataFrame:
     return pd.read_parquet(out)
 
 
+def alt_names(name, *values, sep=";", limit=6) -> str:
+    """Other names a place is searched by (codes, old and English names), ';'-separated, without the main name."""
+    seen, out = {str(name).strip().casefold()}, []
+    for v in values:
+        for a in str(v or "").split(sep):
+            a = a.strip()[:60]
+            if a and a.casefold() not in seen:
+                seen.add(a.casefold())
+                out.append(a)
+    return ";".join(out[:limit])
+
+
 def build_rail(args):
     """Stations worldwide, shown from zoom 7 to 11 by importance, plus overview railway lines for zooms 3 to 8
     (from zoom 8 the OpenStreetMap railways in the base map take over)."""
@@ -474,8 +486,12 @@ def build_rail(args):
     wd = wd.where(wd != "", tags.map(lambda t: str(t.get("wikidata") or "")))
     big = name.str.contains(BIG_STATION)
     minz = np.select([(kind == "station") & big, (kind == "station") & (wd != ""), kind == "station"], [7, 8, 9], 11)
+    # searched by code and by OpenStreetMap's other names: alternate, old (renamed stations), official, short, English
+    alt = [alt_names(n, r, *(t.get(k) for k in ("alt_name", "old_name", "official_name", "short_name", "name:en")))
+           for n, r, t in zip(name, ref, tags)]
     gdf = gpd.GeoDataFrame({"name": name, "ref": ref, "kind": kind, "op": tags.map(lambda t: str(t.get("operator") or "")[:60]),
-                            "wd": wd, "alt": ref, "z": minz, "_minzoom": minz},   # z: first zoom, also used to rank labels
+                            "wd": wd, "alt": alt, "z": minz, "_minzoom": minz,   # z: first zoom, also used to rank labels
+                            "_rank": np.select([minz == 7, minz == 8], [0, 1], 2)},   # search: big stations first
                            geometry=gpd.points_from_xy(st["lon"], st["lat"]), crs=4326)
     gdf = pd.concat([gdf, admin_parents(gdf, args)], axis=1)
     REPORT.setdefault("notes", {})["rail stations"] = {**gdf["kind"].value_counts().to_dict(),
@@ -498,9 +514,13 @@ def build_airport(args):
     intl = (a["type"] == "large_airport") | (a["name"].str.contains("international", case=False) & sched)
     kind = np.where(intl, "international", np.where(sched, "scheduled", "airfield"))
     minz = np.select([intl & (a["type"] == "large_airport"), intl, sched], [3, 4, 5], 7)   # first zoom at which each shows
+    # searched by IATA code, OurAirports keywords and, for airports with flights, "<city> Airport"
+    city_ap = np.where(sched & (a["municipality"].str.strip() != ""), a["municipality"].str.strip() + " Airport", "")
+    alt = [alt_names(n, i, c, *str(k).split(",")) for n, i, c, k in zip(a["name"].str.strip(), a["iata_code"], city_ap, a["keywords"])]
     gdf = gpd.GeoDataFrame({"name": a["name"].str.strip(), "iata": a["iata_code"], "icao": a["icao_code"],
                             "kind": kind, "city": a["municipality"], "web": a["home_link"], "wiki": a["wikipedia_link"],
-                            "alt": a["iata_code"], "code": pd.to_numeric(a["id"], errors="coerce").fillna(0).astype(int), "_minzoom": minz},
+                            "alt": alt, "code": pd.to_numeric(a["id"], errors="coerce").fillna(0).astype(int), "_minzoom": minz,
+                            "_rank": np.select([kind == "international", kind == "scheduled"], [0, 1], 2)},
                            geometry=gpd.points_from_xy(lon, lat), crs=4326).reset_index(drop=True)
     gdf = pd.concat([gdf, admin_parents(gdf, args)], axis=1)
 
@@ -531,9 +551,13 @@ def build_postal(args):
     inside = pd.Series(False, index=df.index)
     inside[near] = shapely.contains_xy(ind, lon[near].values, lat[near].values)
     df, lat, lon = df[~inside], lat[~inside], lon[~inside]
-    gdf = gpd.GeoDataFrame({"name": df["code"].str.strip(), "place": df["place"].str.strip(), "region": df["a1"].str.strip(), "cc": df["cc"]},
-                           geometry=gpd.points_from_xy(lon, lat), crs=4326).reset_index(drop=True)
-    REPORT.setdefault("notes", {})["postal codes"] = {"points": len(gdf), "countries": int(gdf["cc"].nunique())}
+    # acc (GeoNames): 1 = position estimated from neighbouring codes (e.g. a code for one court or company), 4 = matched
+    # to a place, 6 = centre of the area. The app prefers 4 and 6 when it picks the nearest code.
+    acc = pd.to_numeric(df["acc"], errors="coerce").fillna(0).astype(int)
+    gdf = gpd.GeoDataFrame({"name": df["code"].str.strip(), "place": df["place"].str.strip(), "region": df["a1"].str.strip(), "cc": df["cc"],
+                            "acc": acc}, geometry=gpd.points_from_xy(lon, lat), crs=4326).reset_index(drop=True)
+    REPORT.setdefault("notes", {})["postal codes"] = {"points": len(gdf), "countries": int(gdf["cc"].nunique()),
+                                                      "accuracy": {int(k): int(v) for k, v in acc.value_counts().sort_index().items()}}
     return gdf
 
 
@@ -626,9 +650,13 @@ def search_rows(lid: str, gdf: gpd.GeoDataFrame, part: str | None = None):
         row = {"n": r["name"], "l": lid, "f": int(r["fid"]), ("c" if small else "b"): geo[i], "p": ", ".join(parents)}
         if part:
             row["v"] = part
+        if "_rank" in r:
+            row["i"] = int(r["_rank"])   # stations and airports: 0 = major, 1 = notable, 2 = other (ranks equal matches)
         yield row
         if r.get("alt"):
-            yield {**row, "n": r["alt"], "d": r["name"]}
+            for a in (str(r["alt"]).split(";") if LAYERS[lid].get("geom") == "point" else [r["alt"]]):
+                if a.strip():
+                    yield {**row, "n": a.strip(), "d": r["name"]}
 
 
 def write_search(rows_by_key: dict):
