@@ -212,6 +212,8 @@ async def main():
             check(pixels(OUT / "roads.png", (161, 98, 7), 80) > 40, "roads view draws tracks (every road class)")
             t = await sheet_at(pg, "52.52500,13.36900")
             check("10557" in t and "Nearest postal code" in t, f"postal code outside India: {t[:80]}…")
+            t = await sheet_at(pg, "48.13740,11.57550")
+            check("80331" in t and "Dinea" not in t, f"a company's code is passed over for the area's: {t[:80]}…")
             check(not errors, f"no page errors {errors[:2]}")
 
             # Safari private browsing adds noise to canvas reads: heights must then come through VideoFrame, still exact

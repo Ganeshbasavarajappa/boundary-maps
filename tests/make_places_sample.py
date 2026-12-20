@@ -29,10 +29,20 @@ P = [("DE", "10557", "Berlin", "Land Berlin", 52.5244, 13.3647, "6"), ("DE", "10
      # a code for one organisation (Großempfänger), placed at its address; the app must prefer the area's 10557
      ("DE", "10863", "Landessozialgericht Berlin", "Land Berlin", 52.5251, 13.3692, "6"),
      ("DE", "10548", "Siemens AG Unternehmensbereich KWU", "Land Berlin", 52.5250, 13.3689, "6"),
-     ("DE", "80331", "München", "Bavaria", 48.1374, 11.5755, "6"),   # regular row with an English state name
+     # Munich: regular rows carry the city's name (and an English state name); a company code without a telling name
+     # sits right at Marienplatz and must lose to 80331
+     ("DE", "80331", "München", "Bavaria", 48.1360, 11.5740, "6", "Kreisfreie Stadt München"),
+     ("DE", "80333", "München", "Bavaria", 48.1445, 11.5690, "6", "Kreisfreie Stadt München"),
+     ("DE", "80335", "München", "Bavaria", 48.1440, 11.5530, "6", "Kreisfreie Stadt München"),
+     ("DE", "80469", "München", "Bavaria", 48.1300, 11.5740, "6", "Kreisfreie Stadt München"),
+     ("DE", "80326", "Dinea Restaurant", "Bavaria", 48.1374, 11.5756, "6", "Kreisfreie Stadt München"),
+     # a suburb next to the city rows, in another district: a regular code, not flagged
+     ("DE", "82008", "Unterhaching", "Bavaria", 48.1420, 11.5600, "6", "Landkreis München"),
+     ("DE", "85661", "Forstinning", "Bavaria", 48.1667, 11.9167, "4", "Landkreis Ebersberg"),   # a village: never flagged
      ("US", "10001", "New York", "New York", 40.7484, -73.9967, "4"), ("LK", "40000", "Jaffna", "Northern", 9.6615, 80.0255, "4"),
      ("IN", "560001", "Bangalore GPO", "Karnataka", 12.98, 77.59, "4")]
-txt = "\n".join("\t".join([cc, code, place, a1, "", "", "", "", "", str(lat), str(lon), acc]) for cc, code, place, a1, lat, lon, acc in P)
+txt = "\n".join("\t".join([cc, code, place, a1, "", "", "", (rest or [""])[0], "", str(lat), str(lon), acc])
+                for cc, code, place, a1, lat, lon, acc, *rest in P)
 with zipfile.ZipFile(raw / "geonames_postal.zip", "w") as z:
     z.writestr("allCountries.txt", txt + "\n")
 print("ok")

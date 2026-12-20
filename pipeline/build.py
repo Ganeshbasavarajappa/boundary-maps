@@ -545,6 +545,30 @@ ORG_DE = re.compile(r"\b(?:ag|kg|ohg|se|e\.\s?v)\b|gericht\b|\bamt$|finanzamt|be
                     r"|bank\b|verlag\b|\baok\b|\bbkk\b|deutsche (?:post|telekom)", re.I)
 
 
+def city_org_rows(names: pd.Series, district: pd.Series, lat: pd.Series, lon: pd.Series, km: float = 2.0, min_same: int = 3) -> np.ndarray:
+    """Organisation codes without a telling name ("Dinea Restaurant" in Munich). In a German city every regular row
+    carries the city's name ("Berlin", "München"), so a row with another name, in the same district, among at least
+    `min_same` rows of one name within `km` is an organisation's code. Villages never have three same-named rows that
+    close; a suburb or a neighbouring city is another district ("Landkreis München", "Kreisfreie Stadt Bochum")."""
+    n = len(names)
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    y = lat.values * 110.57
+    x = lon.values * 111.32 * np.cos(np.radians(lat.values))
+    tree = shapely.STRtree(shapely.points(x, y))
+    i, j = tree.query(shapely.points(x, y), predicate="dwithin", distance=km)
+    keep = i != j
+    pairs = pd.DataFrame({"i": i[keep], "name": names.values[j[keep]], "dist": district.values[j[keep]]})
+    counts = (pairs.groupby(["i", "name", "dist"]).size().rename("k").reset_index()
+              .sort_values("k", ascending=False).drop_duplicates("i"))
+    flag = np.zeros(n, dtype=bool)
+    for r in counts[counts["k"] >= min_same].itertuples(index=False):
+        own, dom = names.values[r.i], r.name
+        if own != dom and district.values[r.i] == r.dist and not own.startswith((dom + " ", dom + "-", dom + ",")):
+            flag[r.i] = True
+    return flag
+
+
 def build_postal(args):
     """Postal codes outside India (GeoNames, CC BY 4.0): points, used for "nearest postal code" when you tap.
     For Canada, the Netherlands and the UK only the first part of the code is in this file. India has PIN code areas."""
@@ -568,6 +592,9 @@ def build_postal(args):
     place, a1 = df["place"].str.strip(), df["a1"].str.strip()
     de = df["cc"] == "DE"
     org = place.str.contains(ORG_ANY) | (de & place.str.contains(ORG_DE))
+    city = pd.Series(False, index=df.index)
+    city[de] = city_org_rows(place[de], df["a3"][de].str.strip(), lat[de], lon[de])
+    org |= city
     share = (df["cc"][org].value_counts() / df["cc"].value_counts()).dropna()
     for cc, f in share[share > 0.5].items():   # a rule that matches most of a country is a wrong rule
         warn(f"postal: {f:.0%} of {cc} rows flagged as single-organisation codes; check ORG_ANY / ORG_DE")
@@ -579,6 +606,7 @@ def build_postal(args):
         "accuracy": {int(k): int(v) for k, v in acc.value_counts().sort_index().items()},
         "regular / estimated / organisation": [int((q == 2).sum()), int((q == 1).sum()), int((q == 0).sum())],
         "organisation rows by country": df["cc"][org].value_counts().head(8).to_dict(),
+        "DE organisation rows found by the city rule": int(city.sum()),
         "DE state names: regular rows": a1[de & ~org].value_counts().to_dict(),
         "DE state names: organisation rows": a1[de & org].value_counts().head(12).to_dict()}
     return gdf
