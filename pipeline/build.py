@@ -39,14 +39,14 @@ URLS = {
     "ne_admin1.geojson": f"{NE}/ne_10m_admin_1_states_provinces.geojson",
     "BBMP.geojson": "https://raw.githubusercontent.com/datameet/Municipal_Spatial_Data/master/Bangalore/BBMP.geojson",
 }
-POLICE = {  # state -> release asset (police station boundary polygons published by state GIS portals)
-    "Karnataka": "KGISMAPS_KN_Police_Station_Boundaries",
-    "Tamil Nadu": "TNGIS_TN_Police_Station_Boundaries",
-    "Telangana": "TRACGIS_TG_Police_Station_Boundaries",
-    "Andhra Pradesh": "APSAC_Police_station_boundaries",
-    "Bihar": "Bhugoal_BH_Police_Thana_Boundaries",
-    "Delhi": "GSDL_DL_Police_Station_Boundaries",
-    "Rajasthan": "Rajdharaa_RJ_Police_Thana_Boundary",
+POLICE = {  # state -> (release asset, police-station name column); polygons published by state GIS portals
+    "Karnataka": ("KGISMAPS_KN_Police_Station_Boundaries", "PS_BOUNDName"),
+    "Tamil Nadu": ("TNGIS_TN_Police_Station_Boundaries", "police_station_name"),
+    "Telangana": ("TRACGIS_TG_Police_Station_Boundaries", "PS_Name"),
+    "Andhra Pradesh": ("APSAC_Police_station_boundaries", "police_station_name"),
+    "Bihar": ("Bhugoal_BH_Police_Thana_Boundaries", "PS_NAME"),
+    "Delhi": ("GSDL_DL_Police_Station_Boundaries", "POL_STN_NM"),
+    "Rajasthan": ("Rajdharaa_RJ_Police_Thana_Boundary", "NAME"),
 }
 REPORT = {"started": datetime.now(timezone.utc).isoformat(timespec="seconds"), "layers": {}, "warnings": []}
 
@@ -243,9 +243,9 @@ def guess_name_col(df: pd.DataFrame) -> str:
     def score(c):
         lc = c.lower()
         s = 0
-        if any(k in lc for k in ("ps_bound", "ps_name", "psname", "station", "thana", "name")): s += 10
-        if "name" in lc: s += 3
-        if any(k in lc for k in ("dist", "sub", "circle", "zone", "range", "div", "state", "code")): s -= 8
+        if any(k in lc for k in ("ps_", "psname", "station", "stn", "thana")): s += 20
+        if "name" in lc or lc.endswith("_nm"): s += 5
+        if any(k in lc for k in ("dist", "sub", "circle", "zone", "range", "div", "state", "code", "st_", "d_", "mandal", "village", "phone")): s -= 15
         return s
     return max(cols, key=score)
 
@@ -254,14 +254,16 @@ def build_police(args):
     wanted = list(POLICE) if args.police.upper() == "ALL" else [s.strip() for s in args.police.split(",")]
     parts = []
     for state in wanted:
-        asset = POLICE.get(state)
-        if not asset:
+        if state not in POLICE:
             warn(f"police: unknown state '{state}'")
             continue
+        asset, col = POLICE[state]
         try:
             f = extract_7z(fetch(f"{asset}.geojsonl.7z", f"{RS}/police/{asset}.geojsonl.7z"))
             g = clean(gpd.read_file(f, engine="pyogrio"))
-            col = guess_name_col(g)
+            if col not in g.columns:
+                warn(f"police {state}: column '{col}' missing, guessing from {list(g.columns)}")
+                col = guess_name_col(g)
             log(f"police {state}: {len(g)} features, name column '{col}'")
             REPORT.setdefault("police_name_columns", {})[state] = col
             parts.append(gpd.GeoDataFrame({"name": g[col].map(tidy), "state": state}, geometry=g.geometry, crs=4326))

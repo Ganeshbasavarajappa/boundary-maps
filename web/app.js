@@ -65,6 +65,15 @@ async function init() {
     proto.add(p); PM[key] = p;
   }
 
+  if (!webglOK()) {   // no map, but search, "what's here" and exports still work
+    notice('This browser has WebGL turned off, so the map can’t be drawn. Search and “What’s at my location” still work.');
+    $('#layersBtn').hidden = true; $('#measureBtn').hidden = true;
+    bindUI();
+    const q0 = hashParams();
+    if (q0.at) { const [lat, lng] = q0.at.split(',').map(Number); if (Number.isFinite(lat) && Number.isFinite(lng)) showHere({ lng, lat }, { keepView: true }); }
+    else if (q0.sel) { const [key, fid] = q0.sel.split(':'), id = key.split('--')[0]; if (BY[id] && +fid) openFeature(id, +fid, q0.n ? { n: q0.n } : null, { keepView: true, key }); }
+    return;
+  }
   map = new maplibregl.Map({
     container: 'map', style: await buildStyle(), center: [79.5, 22.5], zoom: innerWidth < 600 ? 3.7 : 4.2, hash: 'map',
     attributionControl: false, maxPitch: 0, dragRotate: false, pitchWithRotate: false,
@@ -98,6 +107,10 @@ async function init() {
     }
   });
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+function webglOK() {
+  try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; }
 }
 
 /* ------------------------------------------------------------------ style */
@@ -159,6 +172,7 @@ async function buildStyle() {
 }
 
 function hint() {
+  if (!map) return;
   const z = map.getZoom();
   const lv = LAYERS.filter(l => l.kind === 'level' && visible.has(l.id));
   const cur = [...lv].reverse().find(l => z >= l.minzoom), next = lv.find(l => z < l.minzoom);
@@ -167,7 +181,7 @@ function hint() {
 
 /* ------------------------------------------------------------------ selection */
 function paintSel(s, on) {
-  if (!s || !map.getSource('s_' + s.key)) return;
+  if (!s || !map || !map.getSource('s_' + s.key)) return;
   try { map.setFeatureState({ source: 's_' + s.key, sourceLayer: s.key.split('--')[0], id: s.fid }, { sel: on }); } catch { /* style reloading */ }
 }
 function select(key, fid) {          // key = layer id, or "village--<part>" for split layers
@@ -203,10 +217,10 @@ async function showHere(ll, opts = {}) {
   if (my !== sheetSeq) return;
   const top = LEVELS.find(id => hits[id]);
   here = { ll, hits, title: top ? hits[top].props.name : 'Unmapped area' };
-  const z = map.getZoom();
+  const z = map ? map.getZoom() : 99;
   const pick = LEVELS.find(id => hits[id] && visible.has(id) && z >= BY[id].minzoom - 0.5) || top;
   select(pick ? hits[pick].key : null, pick ? hits[pick].id : 0);
-  if (!opts.keepView && map.getZoom() < 4) map.easeTo({ center: ll, zoom: 6 });
+  if (!opts.keepView && map && map.getZoom() < 4) map.easeTo({ center: ll, zoom: 6 });
   renderHere();
   setHash({ at: `${ll.lat.toFixed(5)},${ll.lng.toFixed(5)}`, sel: null, n: null });
 }
@@ -265,9 +279,12 @@ async function openFeature(id, fid, row, opts = {}) {
   const name = f?.properties.name || row?.d || row?.n || '';
   const parents = row?.p || (f ? [f.properties.district, f.properties.state].filter(Boolean).join(', ') : '');
   const bbox = row?.b || (f && bboxOf(f.geometry));
-  if (!opts.keepView) {
+  if (!opts.keepView && map) {
     if (bbox) map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], { padding: fitPad(), maxZoom: 12.5, duration: 900 });
-    else if (row?.c) map.flyTo({ center: row.c, zoom: 13.5, padding: fitPad(), duration: 1200 });
+    else if (row?.c) {   // offset (not padding: padding would stick to the map and break later fits)
+      const pad = fitPad();
+      map.flyTo({ center: row.c, zoom: 13.5, offset: [(pad.left - pad.right) / 2, (pad.top - pad.bottom) / 2], duration: 1200 });
+    }
   }
   setHash({ sel: `${key}:${fid}`, n: name || null, at: null });
   openSheet(`
@@ -427,7 +444,7 @@ function setMeasure(on) {
   $('#measureBar').hidden = !on;
   if (on) { closeSheet(); closePanel(); toast('Tap the map to measure'); }
   else { mPts = []; drawMeasure(); }
-  map.getCanvas().style.cursor = on ? 'crosshair' : '';
+  if (map) map.getCanvas().style.cursor = on ? 'crosshair' : '';
 }
 
 /* ------------------------------------------------------------------ panels */
@@ -439,7 +456,7 @@ function closeSheet() { $('#sheet').hidden = true; }
 function setVisible(id, on) {
   on ? visible.add(id) : visible.delete(id);
   store.set('visible', [...visible]);
-  for (const k of BY[id].keys) for (const p of ['f_', 'l_', 'h_', 'n_']) if (map.getLayer(p + k)) map.setLayoutProperty(p + k, 'visibility', on ? 'visible' : 'none');
+  if (map) for (const k of BY[id].keys) for (const p of ['f_', 'l_', 'h_', 'n_']) if (map.getLayer(p + k)) map.setLayoutProperty(p + k, 'visibility', on ? 'visible' : 'none');
   hint();
 }
 function layersPanel() {
@@ -511,7 +528,12 @@ function bindUI() {
   $('#menuBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Boundary Maps') ? aboutPanel() : closePanel());
   $('#layersBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Layers') ? layersPanel() : closePanel());
   $('#savedBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Saved') ? savedPanel() : closePanel());
-  $('#locateBtn').onclick = () => { setMeasure(false); geo.trigger(); };
+  $('#locateBtn').onclick = () => {
+    if (measuring) setMeasure(false);
+    if (geo) return geo.trigger();
+    navigator.geolocation.getCurrentPosition(p => showHere({ lng: p.coords.longitude, lat: p.coords.latitude }),
+      () => toast('Couldn’t get your location. Check that location access is allowed.'), { enableHighAccuracy: true, timeout: 15000 });
+  };
   $('#measureBtn').onclick = () => setMeasure(!measuring);
   $('#mUndo').onclick = () => { mPts.pop(); drawMeasure(); };
   $('#mClear').onclick = () => { mPts = []; drawMeasure(); };
@@ -520,19 +542,20 @@ function bindUI() {
   $('#panel').addEventListener('click', e => {
     if (e.target.closest('[data-close]')) return closePanel();
     const go = e.target.closest('[data-go]'), del = e.target.closest('[data-del]');
-    if (go) { e.preventDefault(); const s = store.get('saved', [])[+go.dataset.go]; closePanel(); map.flyTo({ center: [s.lng, s.lat], zoom: Math.max(map.getZoom(), 13) }); showHere({ lng: s.lng, lat: s.lat }, { keepView: true }); }
+    if (go) { e.preventDefault(); const s = store.get('saved', [])[+go.dataset.go]; closePanel(); map?.flyTo({ center: [s.lng, s.lat], zoom: Math.max(map.getZoom(), 13) }); showHere({ lng: s.lng, lat: s.lat }, { keepView: true }); }
     if (del) { const list = store.get('saved', []); list.splice(+del.dataset.del, 1); store.set('saved', list); savedPanel(); }
   });
   $('#panel').addEventListener('change', async e => {
     const t = e.target;
     if (t.dataset.layer) setVisible(t.dataset.layer, t.checked);
-    if (t.name === 'base') { base = t.value; store.set('base', base); map.setStyle(await buildStyle()); }
+    if (t.name === 'base' && map) { base = t.value; store.set('base', base); map.setStyle(await buildStyle()); }
   });
   $('#sheet').addEventListener('click', e => {
     const show = e.target.closest('[data-show]'), dl = e.target.closest('[data-dl]'), act = e.target.closest('[data-act]');
     if (show) {
       const [key, fid] = show.dataset.show.split(':'), id = key.split('--')[0];
       select(key, +fid);
+      if (!map) return;
       if (BY[id].export) getJSON(`shapes/${id}/${fid}.json?v=${V}`).then(f => { const b = bboxOf(f.geometry); map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: fitPad(), maxZoom: 13 }); }).catch(() => {});
       else if (here) map.easeTo({ center: here.ll, zoom: Math.max(map.getZoom(), Math.min(BY[id].minzoom + 2.5, 14)) });
       if (!visible.has(id)) setVisible(id, true);
