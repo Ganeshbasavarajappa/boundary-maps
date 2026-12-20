@@ -5,7 +5,8 @@ setup (once):
   pip install playwright numpy pillow && python -m playwright install chromium
   npm install --prefix tests maplibre-gl@4.7.1 pmtiles@3.2.1 maplibre-contour@0.2.0
   python tests/make_osm_sample.py
-  python tests/make_sea_sample.py build/raw && python pipeline/build.py --villages KARNATAKA,KERALA --police Karnataka
+  python tests/make_sea_sample.py build/raw && python tests/make_places_sample.py build/raw
+  OVERTURE_RELEASE=2026-12-16.0 python pipeline/build.py --villages KARNATAKA,KERALA --police Karnataka   # airports, overview railways: GitHub
   bash pipeline/fetch_fonts.sh
 run:
   python tests/test_app.py          # prints checks; screenshots in tests/out/
@@ -166,6 +167,46 @@ async def main():
             await pg.click("#layersBtn"); await pg.uncheck('[data-layer="sea"]'); await pg.click("#layersBtn"); await pg.wait_for_timeout(1200)
             await pg.screenshot(path=OUT / "sea_off.png")
             check(pixels(OUT / "sea_off.png", (3, 105, 161), 50) == 0, "the Sea borders switch hides every sea line")
+            # railways, airports, roads, postal codes
+            await pg.goto(f"http://localhost:{PORT}/?r=views#map=12/12.9781/77.5695")
+            await pg.wait_for_timeout(2500)
+            await pg.click("#layersBtn")
+            for v in ("rail", "air", "roads"):
+                await pg.check(f'[data-view="{v}"]')
+            await pg.click("#layersBtn")
+            await pg.wait_for_timeout(3000)
+            await pg.mouse.click(200, 430)
+            await pg.wait_for_timeout(3000)
+            t = (await pg.inner_text("#sheetBody")).replace("\n", " | ")
+            check(t.startswith("KSR Bengaluru City Junction") and "Station code SBC" in t, f"tapping a station opens it: {t[:60]}…")
+            await pg.click("#sheetClose")   # the open sheet would cover the spot we tap next
+            await pg.evaluate("location.hash='#map=11/13.1979/77.7063'")
+            await pg.wait_for_timeout(3500)
+            await pg.mouse.click(200, 430)
+            await pg.wait_for_timeout(3000)
+            t = (await pg.inner_text("#sheetBody")).replace("\n", " | ")
+            check("International airport" in t and "IATA BLR" in t, f"tapping an airport opens it: {t[:60]}…")
+            await pg.click("#sheetClose")
+            await pg.evaluate("location.hash='#map=5/13.1979/77.7063'")
+            await pg.wait_for_timeout(2500)
+            await pg.mouse.click(260, 430)   # 60 px from the airport icon: the tap is about that spot, not the airport
+            await pg.wait_for_timeout(3000)
+            t = (await pg.inner_text("#sheetBody")).replace("\n", " | ")
+            check("IATA BLR" not in t, f"a tap near (not on) an airport is about the spot: {t[:50]}…")
+            for q, want in (("SBC", "KSR Bengaluru City Junction"), ("BLR", "Kempegowda")):
+                await pg.fill("#q", q)
+                await pg.wait_for_timeout(1500)
+                check(want in await pg.inner_text("#results"), f"search {q} finds {want}")
+            await pg.click('#results li[data-i="0"]')
+            await pg.wait_for_timeout(3000)
+            check("poi=airport:" in await pg.evaluate("location.hash"), "a picked airport gets a shareable link")
+            await pg.click("#sheetClose")
+            await pg.evaluate("location.hash='#map=14.2/13.008/77.62'")
+            await pg.wait_for_timeout(3500)
+            await pg.screenshot(path=OUT / "roads.png")
+            check(pixels(OUT / "roads.png", (161, 98, 7), 80) > 40, "roads view draws tracks (every road class)")
+            t = await sheet_at(pg, "52.52500,13.36900")
+            check("10557" in t and "Nearest postal code" in t, f"postal code outside India: {t[:80]}…")
             check(not errors, f"no page errors {errors[:2]}")
 
             # Safari private browsing adds noise to canvas reads: heights must then come through VideoFrame, still exact

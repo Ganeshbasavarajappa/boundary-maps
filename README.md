@@ -12,6 +12,10 @@
 - **Share a link** to a spot or a boundary, **save places** on your device, and **measure** distance and area (in km², hectares, acres and guntas).
 - **Sea borders.** Territorial sea (12 nautical miles), contiguous zone (24 nm), Exclusive Economic Zone (200 nm) and the boundary lines between countries, such as the India–Sri Lanka line in the Palk Strait, with treaty years. Tap the sea to see whose waters it is, or "High seas" beyond every country's zone.
 - **Map views** (Layers button): roads with highway numbers (NH, SH, expressways), railways and stations, rivers, lakes and tanks, and terrain with hill shading, contour lines in metres and 3D tilt.
+- **Railways worldwide** (Map views → Railways): overview lines from zoom 3, major stations named from zoom 7, every station from zoom 11, with station codes (SBC, YPR). Tap a station for its details; search by name or code.
+- **Airports worldwide** (Map views → Airports): international and domestic airports with IATA/ICAO codes and runways. Tap one for its codes, website and Wikipedia; search "BLR".
+- **Every road** OpenStreetMap has (Map views → Roads), down to tracks and footpaths. A missing road can be added to OpenStreetMap from the sheet ("Add a missing road or place").
+- **Postal codes outside India**: the sheet shows the nearest postal code (GeoNames).
 - **Height on tap.** The sheet shows the height above sea level for any spot on land, and the approximate sea depth offshore.
 - **Report a wrong border** in one tap. It opens a pre-filled GitHub issue.
 - Works as an installable app (PWA). India's outline follows the Survey of India.
@@ -23,6 +27,9 @@
 | Sea borders | World oceans | Marine Regions Maritime Boundaries v12 (CC BY 4.0) |
 | Roads, railways, water | World | OpenStreetMap via OpenFreeMap |
 | Terrain and heights | World (30 m) | Mapterhorn (Copernicus GLO-30 DEM); sea depth from ETOPO1 |
+| Railway stations | World | OpenStreetMap via Overture Maps; overview lines Natural Earth |
+| Airports, runways | World | OurAirports (public domain) |
+| Postal codes | ~120 countries (points) | GeoNames (CC BY 4.0) |
 | District, taluk/tehsil | All of India (current LGD boundaries, ~785 districts, ~6,470 sub-districts) | LGD / Bharat Maps via DataMeet |
 | Village | ~585,000 villages, all states except HP, J&K, Sikkim and the North-East hill states (missing in the source) | LGD / Bharat Maps via DataMeet |
 | Assembly / Lok Sabha constituency | All of India (some states pre-delimitation) | LGD / ECI via DataMeet |
@@ -58,4 +65,4 @@ One-time setup: **Settings → Pages → Build and deployment → Source: GitHub
 Open the repo in Claude Code (claude.ai/code works on a phone). [`CLAUDE.md`](CLAUDE.md) has the goals and rules, [`docs/ROADMAP.md`](docs/ROADMAP.md) has the plan, and each open GitHub issue is a self-contained task. A good prompt is *"Read CLAUDE.md, then do issue #N"*.
 
 ## Licence
-Code: MIT. Data: each source keeps its own licence (mostly CC0 / public domain; India Post data is GODL; Bengaluru wards are CC BY-SA 2.5 IN; the street map is © OpenStreetMap contributors). See [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md).
+Code: MIT. Data: each source keeps its own licence (mostly CC0 / public domain; India Post data is GODL; Bengaluru wards are CC BY-SA 2.5 IN; sea borders and postal codes are CC BY 4.0). The street map and the railway station layer are © OpenStreetMap contributors under the ODbL: the station tiles and search entries are a derivative database, so they are shared under the ODbL too. See [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md).

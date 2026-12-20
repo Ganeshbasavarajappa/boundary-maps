@@ -14,6 +14,12 @@
 - [x] Map views: roads with NH/SH numbers, railways and stations, rivers, lakes and tanks, on any base map (#12)
 - [x] Terrain: hill shading, contour lines in metres, 3D tilt, height above sea level and sea depth on tap (#13)
 
+## v1.2 (December 2026)
+- [x] Railways worldwide: overview lines at every zoom, station names from zoom 7 by importance, station codes, tap and search stations
+- [x] Airports worldwide (OurAirports): international/domestic, IATA/ICAO, runways, tap and search
+- [x] Roads view shows every OpenStreetMap road class; "Add a missing road or place" opens an OpenStreetMap note
+- [x] Postal codes outside India: nearest code from GeoNames (#14 continues for real postcode areas)
+
 ## Next (each is a GitHub issue)
 1. **Gram panchayat boundaries**: dissolve villages by `gp_code` into a `panchayat` level between taluk and village.
 2. **Block (CD block) boundaries** as an overlay, dissolved from villages by `block_lgd` or from the ramSeraph `blocks` release.

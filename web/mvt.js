@@ -100,5 +100,26 @@
     return out;
   }
 
-  window.MVT = { tileAt, hits };
+  /** Point features of `layerName` in tile t, with their positions in degrees. */
+  function points(buf, layerName, t) {
+    const r = new R(new Uint8Array(buf)), out = [], n = 2 ** t.z;
+    while (r.i < r.b.length) {
+      const tag = r.v(), f = tag >> 3, wt = tag & 7;
+      if (f !== 3) { r.skip(wt); continue; }
+      const L = layer(r.bytes());
+      if (L.name !== layerName) continue;
+      for (const fb of L.features) {
+        const F = feature(fb, L);
+        if (F.type !== 1) continue;
+        for (const [px, py] of rings(F.geom).flat()) {
+          const lng = (t.x + px / L.extent) / n * 360 - 180;
+          const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (t.y + py / L.extent) / n))) * 180 / Math.PI;
+          out.push({ id: F.id ?? F.props.fid, props: F.props, lng, lat });
+        }
+      }
+    }
+    return out;
+  }
+
+  window.MVT = { tileAt, hits, points };
 })();

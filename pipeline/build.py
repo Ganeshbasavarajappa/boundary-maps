@@ -11,20 +11,21 @@ usage:
   python pipeline/build.py --villages KARNATAKA --police Karnataka   # quick local build
   python pipeline/build.py --only village,ac      # rebuild some layers, keep the rest
 """
-import argparse, json, os, re, shutil, subprocess, sys, time, unicodedata
+import argparse, io, json, os, re, shutil, subprocess, sys, time, unicodedata, urllib.request, zipfile
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
 os.environ.setdefault("OGR_GEOJSON_MAX_OBJ_SIZE", "0")  # some sea zones are single GeoJSON features over GDAL's 200 MB default
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import shapely
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW, CLEAN, WEB = ROOT / "build" / "raw", ROOT / "build" / "clean", ROOT / "web"
 CFG = json.loads((ROOT / "config" / "layers.json").read_text())
-LAYERS = {l["id"]: l for l in CFG["levels"] + CFG["overlays"]}
+LAYERS = {l["id"]: l for l in CFG["levels"] + CFG["overlays"] + CFG.get("places", [])}
 
 RS = "https://github.com/ramSeraph/indian_admin_boundaries/releases/download"
 NE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson"
@@ -39,7 +40,14 @@ URLS = {
     "ne_countries_ind.geojson": f"{NE}/ne_10m_admin_0_countries_ind.geojson",
     "ne_admin1.geojson": f"{NE}/ne_10m_admin_1_states_provinces.geojson",
     "BBMP.geojson": "https://raw.githubusercontent.com/datameet/Municipal_Spatial_Data/master/Bangalore/BBMP.geojson",
+    "ne_railroads.geojson": f"{NE}/ne_10m_railroads.geojson",
+    "ourairports_airports.csv": "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/airports.csv",
+    "ourairports_runways.csv": "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/runways.csv",
+    "geonames_postal.zip": "https://download.geonames.org/export/zip/allCountries.zip",
 }
+# Overture Maps (bulk copies of OpenStreetMap among others): railway and metro stations from its base theme
+OVERTURE = "https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com"
+BIG_STATION = re.compile(r"\b(?:junction|jn|jct|central|terminus|terminal|cantonment|cantt|hauptbahnhof|hbf|centraal|centrale|termini|gare)\b", re.I)
 POLICE = {  # state -> (release asset, police-station name column); polygons published by state GIS portals
     "Karnataka": ("KGISMAPS_KN_Police_Station_Boundaries", "PS_BOUNDName"),
     "Tamil Nadu": ("TNGIS_TN_Police_Station_Boundaries", "police_station_name"),
@@ -182,8 +190,9 @@ def build_country(args):
     ne = clean(gpd.read_file(fetch("ne_countries_ind.geojson")))
     ne = ne[ne["ADM0_A3"] != "IND"]
     ne = cut_out_india(ne)
-    world = gpd.GeoDataFrame({"name": ne["NAME"].map(tidy), "iso": ne["ADM0_A3"]}, geometry=ne.geometry, crs=4326)
-    ind = gpd.GeoDataFrame({"name": ["India"], "iso": ["IND"]}, geometry=[india()], crs=4326)
+    iso2 = (ne["ISO_A2_EH"] if "ISO_A2_EH" in ne else ne["ISO_A2"]).fillna("").astype(str).replace("-99", "")
+    world = gpd.GeoDataFrame({"name": ne["NAME"].map(tidy), "iso": ne["ADM0_A3"], "iso2": iso2}, geometry=ne.geometry, crs=4326)
+    ind = gpd.GeoDataFrame({"name": ["India"], "iso": ["IND"], "iso2": ["IN"]}, geometry=[india()], crs=4326)
     return pd.concat([ind, world], ignore_index=True)
 
 
@@ -386,9 +395,151 @@ def build_police(args):
     return pd.concat(parts, ignore_index=True)
 
 
+BUILT = {}   # small layers kept for later builders (country, district): places get their country / district from them
+
+
+def admin_parents(pts: gpd.GeoDataFrame, args) -> pd.DataFrame:
+    """Country for each point, plus district and state inside India (shown in search results and the sheet)."""
+    country = BUILT.get("country")
+    if country is None:
+        country = BUILT["country"] = build_country(args)
+    j = gpd.sjoin(pts[["geometry"]], country[["name", "geometry"]], how="left", predicate="within")
+    out = pd.DataFrame({"country": j[~j.index.duplicated()]["name"].reindex(pts.index)}, index=pts.index)
+    ind = out["country"] == "India"
+    if ind.any():
+        dist = BUILT.get("district")
+        if dist is None:
+            dist = BUILT["district"] = build_district(args)
+        jd = gpd.sjoin(pts.loc[ind, ["geometry"]], dist[["name", "state", "geometry"]], how="left", predicate="within")
+        jd = jd[~jd.index.duplicated()]
+        out.loc[ind, "district"] = jd["name"]
+        out.loc[ind, "state"] = jd["state"]
+    return out.reindex(columns=["district", "state", "country"]).fillna("")
+
+
+def overture_stations() -> pd.DataFrame:
+    """Railway, halt and metro stations worldwide: OpenStreetMap features as published by Overture Maps."""
+    RAW.mkdir(parents=True, exist_ok=True)
+    try:   # OVERTURE_RELEASE pins a release (offline tests: tests/make_places_sample.py writes that file)
+        rel = os.environ.get("OVERTURE_RELEASE") or sorted(re.findall(r"<Prefix>release/([^/<]+)/</Prefix>",
+              fetch("overture_releases.xml", f"{OVERTURE}/?list-type=2&prefix=release/&delimiter=/").read_text()))[-1]   # curl, with retries
+    except Exception as e:
+        cached = sorted(RAW.glob("overture_stations_*.parquet"))
+        if not cached:
+            raise
+        warn(f"Overture release list unavailable ({type(e).__name__}); using {cached[-1].name}")
+        return pd.read_parquet(cached[-1])
+    out = RAW / f"overture_stations_{rel}.parquet"
+    if not out.exists():
+        import duckdb
+        con = duckdb.connect()
+        con.execute("INSTALL httpfs; LOAD httpfs; SET s3_region='us-west-2';")
+        tmp = out.with_suffix(".part")
+        con.execute(f"""COPY (
+              SELECT names.primary AS name, class, wikidata, to_json(source_tags) AS tags,
+                     (bbox.xmin + bbox.xmax) / 2 AS lon, (bbox.ymin + bbox.ymax) / 2 AS lat
+              FROM read_parquet('s3://overturemaps-us-west-2/release/{rel}/theme=base/type=infrastructure/*', hive_partitioning=1)
+              WHERE subtype = 'transit' AND class IN ('railway_station', 'railway_halt', 'subway_station')
+            ) TO '{tmp}' (FORMAT PARQUET)""")
+        tmp.replace(out)
+    REPORT.setdefault("notes", {})["overture release"] = rel
+    return pd.read_parquet(out)
+
+
+def build_rail(args):
+    """Stations worldwide, shown from zoom 7 to 11 by importance, plus overview railway lines for zooms 3 to 8
+    (from zoom 8 the OpenStreetMap railways in the base map take over)."""
+    ne = gpd.read_file(fetch("ne_railroads.geojson"), engine="pyogrio")
+    ne = ne[ne.geometry.notna() & ~ne.geometry.is_empty]
+    rank = pd.to_numeric(ne.get("scalerank", pd.Series(10, index=ne.index)), errors="coerce").fillna(10)
+    ferry = ne.get("featurecla", pd.Series("", index=ne.index)).astype(str).str.contains("ferry", case=False)
+    # up to zoom 9: OpenFreeMap has main lines from zoom 8 and every railway from 10
+    lines = gpd.GeoDataFrame({"kind": np.where(ferry, "ferry", "rail"), "_minzoom": np.clip(rank - 3, 3, 7).astype(int), "_maxzoom": 9},
+                             geometry=ne.geometry.values, crs=4326)
+    EXTRA["rail"] = {"rail_lines": lines}
+
+    try:
+        st = overture_stations()
+    except Exception as e:   # keep the overview lines; the app falls back to OpenFreeMap's stations (zoom 12+)
+        warn(f"rail: no stations this build ({type(e).__name__}: {e})")
+        st = pd.DataFrame(columns=["name", "class", "wikidata", "tags", "lon", "lat"])
+    st = st[st["name"].notna() & st["lon"].notna() & st["lat"].notna()].reset_index(drop=True)
+    if 0 < len(st) < 50000:
+        warn(f"rail: only {len(st)} stations from Overture (expected over 100,000)")
+    tags = st["tags"].map(lambda t: json.loads(t) if isinstance(t, str) else {}).map(lambda t: t if isinstance(t, dict) else {})
+    name = st["name"].astype(str).str.strip()
+    ref = tags.map(lambda t: str(t.get("railway:ref") or t.get("ref") or "").strip()[:12])
+    kind = st["class"].map({"railway_station": "station", "railway_halt": "halt", "subway_station": "metro"}).fillna("station")
+    wd = st["wikidata"].fillna("").astype(str)
+    wd = wd.where(wd != "", tags.map(lambda t: str(t.get("wikidata") or "")))
+    big = name.str.contains(BIG_STATION)
+    minz = np.select([(kind == "station") & big, (kind == "station") & (wd != ""), kind == "station"], [7, 8, 9], 11)
+    gdf = gpd.GeoDataFrame({"name": name, "ref": ref, "kind": kind, "op": tags.map(lambda t: str(t.get("operator") or "")[:60]),
+                            "wd": wd, "alt": ref, "z": minz, "_minzoom": minz},   # z: first zoom, also used to rank labels
+                           geometry=gpd.points_from_xy(st["lon"], st["lat"]), crs=4326)
+    gdf = pd.concat([gdf, admin_parents(gdf, args)], axis=1)
+    REPORT.setdefault("notes", {})["rail stations"] = {**gdf["kind"].value_counts().to_dict(),
+                                                       "by first zoom": pd.Series(minz).value_counts().sort_index().to_dict()}
+    return gdf
+
+
+def build_airport(args):
+    """International and domestic airports worldwide (OurAirports, public domain): large and medium airports and
+    small ones with scheduled flights. Runways come along as a second tile layer."""
+    a = pd.read_csv(fetch("ourairports_airports.csv"), dtype=str, keep_default_na=False)
+    sched = a["scheduled_service"] == "yes"
+    a = a[a["type"].isin(["large_airport", "medium_airport"]) | ((a["type"] == "small_airport") & sched)].copy()
+    sched = a["scheduled_service"] == "yes"
+    lat, lon = pd.to_numeric(a["latitude_deg"], errors="coerce"), pd.to_numeric(a["longitude_deg"], errors="coerce")
+    ok = lat.between(-90, 90) & lon.between(-180, 180)
+    a, lat, lon, sched = a[ok], lat[ok], lon[ok], sched[ok]
+    # "international": large airports, or scheduled ones named International; "scheduled": other airports with
+    # scheduled flights (domestic or international: OurAirports doesn't say); "airfield": no scheduled flights
+    intl = (a["type"] == "large_airport") | (a["name"].str.contains("international", case=False) & sched)
+    kind = np.where(intl, "international", np.where(sched, "scheduled", "airfield"))
+    minz = np.select([intl & (a["type"] == "large_airport"), intl, sched], [3, 4, 5], 7)   # first zoom at which each shows
+    gdf = gpd.GeoDataFrame({"name": a["name"].str.strip(), "iata": a["iata_code"], "icao": a["icao_code"],
+                            "kind": kind, "city": a["municipality"], "web": a["home_link"], "wiki": a["wikipedia_link"],
+                            "alt": a["iata_code"], "code": pd.to_numeric(a["id"], errors="coerce").fillna(0).astype(int), "_minzoom": minz},
+                           geometry=gpd.points_from_xy(lon, lat), crs=4326).reset_index(drop=True)
+    gdf = pd.concat([gdf, admin_parents(gdf, args)], axis=1)
+
+    r = pd.read_csv(fetch("ourairports_runways.csv"), dtype=str, keep_default_na=False)
+    r = r[r["airport_ref"].isin(set(a["id"])) & (r["closed"] != "1")]
+    c = r[["le_longitude_deg", "le_latitude_deg", "he_longitude_deg", "he_latitude_deg"]].apply(pd.to_numeric, errors="coerce")
+    r, c = r[c.notna().all(axis=1)], c[c.notna().all(axis=1)]
+    runways = gpd.GeoDataFrame({"name": (r["le_ident"] + "/" + r["he_ident"]).str.strip("/"), "_minzoom": 9},
+                               geometry=shapely.linestrings(np.stack([c.iloc[:, [0, 1]].values, c.iloc[:, [2, 3]].values], axis=1)), crs=4326)
+    EXTRA["airport"] = {"runways": runways}
+    REPORT.setdefault("notes", {})["airports"] = {**pd.Series(kind).value_counts().to_dict(), "runways": len(runways)}
+    return gdf
+
+
+def build_postal(args):
+    """Postal codes outside India (GeoNames, CC BY 4.0): points, used for "nearest postal code" when you tap.
+    For Canada, the Netherlands and the UK only the first part of the code is in this file. India has PIN code areas."""
+    with zipfile.ZipFile(fetch("geonames_postal.zip")) as z:
+        df = pd.read_csv(z.open("allCountries.txt"), sep="\t", header=None, dtype=str, keep_default_na=False, quoting=3,
+                         names=["cc", "code", "place", "a1", "a1c", "a2", "a2c", "a3", "a3c", "lat", "lon", "acc"])
+    df = df[df["cc"] != "IN"]
+    lat, lon = pd.to_numeric(df["lat"], errors="coerce"), pd.to_numeric(df["lon"], errors="coerce")
+    ok = lat.between(-90, 90) & lon.between(-180, 180) & (df["code"].str.strip() != "")
+    df, lat, lon = df[ok], lat[ok], lon[ok]
+    ind = india()
+    x0, y0, x1, y1 = ind.bounds
+    near = lon.between(x0, x1) & lat.between(y0, y1)
+    inside = pd.Series(False, index=df.index)
+    inside[near] = shapely.contains_xy(ind, lon[near].values, lat[near].values)
+    df, lat, lon = df[~inside], lat[~inside], lon[~inside]
+    gdf = gpd.GeoDataFrame({"name": df["code"].str.strip(), "place": df["place"].str.strip(), "region": df["a1"].str.strip(), "cc": df["cc"]},
+                           geometry=gpd.points_from_xy(lon, lat), crs=4326).reset_index(drop=True)
+    REPORT.setdefault("notes", {})["postal codes"] = {"points": len(gdf), "countries": int(gdf["cc"].nunique())}
+    return gdf
+
+
 BUILDERS = {"country": build_country, "state": build_state, "district": build_district, "taluk": build_taluk,
             "village": build_village, "ac": build_ac, "pc": build_pc, "pin": build_pin, "police": build_police, "ward": build_ward,
-            "sea": build_sea}
+            "sea": build_sea, "rail": build_rail, "airport": build_airport, "postal": build_postal}
 CORE = {"country", "state", "district", "taluk"}
 
 
@@ -409,15 +560,20 @@ def stable_ids(lid: str, gdf: gpd.GeoDataFrame):
 
 
 def write_geojsonl(gdf: gpd.GeoDataFrame, path: Path):
-    props = [c for c in gdf.columns if c != "geometry"]
+    """Line-delimited GeoJSON for tippecanoe. Columns starting with _ are not written as properties;
+    _minzoom / _maxzoom become tippecanoe's per-feature zoom range."""
+    props = [c for c in gdf.columns if c != "geometry" and not c.startswith("_")]
+    zcols = [c for c in ("_minzoom", "_maxzoom") if c in gdf.columns]
     with open(path, "w") as f:
         for start in range(0, len(gdf), 20000):
             chunk = gdf.iloc[start:start + 20000]
             geoms = shapely.to_geojson(chunk.geometry.values)
             recs = chunk[props].to_dict("records")
-            for g, r in zip(geoms, recs):
+            zooms = chunk[zcols].to_dict("records") if zcols else [{}] * len(chunk)
+            for g, r, z in zip(geoms, recs, zooms):
                 p = {k: v for k, v in r.items() if v not in ("", None)}
-                f.write('{"type":"Feature","properties":' + json.dumps(p, ensure_ascii=False, separators=(",", ":")) + ',"geometry":' + g + "}\n")
+                tip = ',"tippecanoe":' + json.dumps({k[1:]: int(v) for k, v in z.items()}) if z else ""
+                f.write('{"type":"Feature","properties":' + json.dumps(p, ensure_ascii=False, separators=(",", ":")) + tip + ',"geometry":' + g + "}\n")
 
 
 def write_labels(gdf: gpd.GeoDataFrame, path: Path):
@@ -457,12 +613,12 @@ PARENT_KEYS = ["gp", "taluk", "district", "state", "country", "city"]
 
 
 def search_rows(lid: str, gdf: gpd.GeoDataFrame, part: str | None = None):
-    small = lid == "village"   # villages: a centre point is enough to fly to, and keeps the index small
+    small = lid == "village" or LAYERS[lid].get("geom") == "point"   # a point is enough to fly to, and keeps the index small
     geo = (gdf.geometry.representative_point().get_coordinates().round(4).values.tolist() if small
            else gdf.geometry.bounds.round(3).values.tolist())
     cols = gdf.columns
-    extra = {"pin": "office", "ac": "pc"}
-    keys = [k for k in PARENT_KEYS if k != "gp" or not small]
+    extra = {"pin": "office", "ac": "pc", "airport": "city"}
+    keys = [k for k in PARENT_KEYS if (k != "gp" or lid != "village") and not (lid in extra and k == extra[lid])]
     for i, r in enumerate(gdf.drop(columns="geometry").to_dict("records")):
         parents = [r[k] for k in keys if k in cols and r.get(k)]
         if lid in extra and r.get(extra[lid]):
@@ -520,6 +676,8 @@ def main():
             gdf = BUILDERS[lid](args)
             gdf = gdf[gdf["name"].astype(str).str.len() > 0].reset_index(drop=True)
             gdf.insert(0, "fid", stable_ids(lid, gdf))
+            if lid in ("country", "district"):
+                BUILT[lid] = gdf
             for old in (WEB / "tiles").glob(f"{lid}.pmtiles"):
                 old.unlink()
             for old in (WEB / "tiles").glob(f"{lid}--*.pmtiles"):
@@ -530,7 +688,9 @@ def main():
                 key = f"{lid}--{part}" if part else lid
                 src, lab = CLEAN / f"{key}.geojsonl", CLEAN / f"{key}_label.geojsonl"
                 nolabel = sub.pop("_nolabel").values if "_nolabel" in sub else None
-                write_geojsonl(sub, src)
+                if LAYERS[lid].get("geom") == "point":   # points label themselves: no separate label layer
+                    nolabel = np.ones(len(sub), dtype=bool)
+                write_geojsonl(sub.drop(columns=[c for c in LAYERS[lid].get("search_only", []) if c in sub]), src)
                 write_labels(sub if nolabel is None else sub[~nolabel], lab)
                 extra = {}
                 for name, eg in EXTRA.get(lid, {}).items():
@@ -549,7 +709,7 @@ def main():
                 write_shapes(lid, gdf)
             REPORT["layers"][lid] = {"features": len(gdf), "pmtiles_mb": round(sum(sizes.values()), 1),
                                      "files": sizes if len(sizes) > 1 else None,
-                                     "seconds": round(time.time() - t0), "columns": [c for c in gdf.columns if c not in ("geometry", "_part")]}
+                                     "seconds": round(time.time() - t0), "columns": [c for c in gdf.columns if c != "geometry" and not c.startswith("_")]}
             log(f"[{lid}] {len(gdf)} features, {REPORT['layers'][lid]['pmtiles_mb']} MB tiles, {time.time() - t0:.0f}s")
             del gdf
         except Exception as e:
@@ -587,6 +747,10 @@ def write_report():
         lines.append(f"| {lid} | {r.get('features', '')} | {r.get('pmtiles_mb', '')} | {r.get('seconds', '')} | {r.get('error', ', '.join(r.get('columns', [])))} |")
         if r.get("files"):
             lines.append(f"| ↳ files | | {json.dumps(r['files'])} | | |")
+    site = sum(f.stat().st_size for d in ("tiles", "search", "shapes") if (WEB / d).exists() for f in (WEB / d).rglob("*") if f.is_file())
+    lines += ["", f"site data: {site / 1e6:.0f} MB (GitHub Pages allows about 1,000 MB)"]
+    if site > 950e6:
+        lines += ["", "**Over 950 MB: drop or shrink a layer before the next deploy.**"]
     for k, v in REPORT.get("notes", {}).items():
         lines += ["", f"{k}: `{json.dumps(v, ensure_ascii=False)}`"]
     if REPORT.get("police_name_columns"):

@@ -1,7 +1,7 @@
 # Boundary Maps: notes for Claude Code
 
 ## Goal
-A Google-Maps-like web app (installable PWA) for India, and later the world. Administrative borders change with zoom (country → state → district → taluk/tehsil → village), and one tap answers *"which village / panchayat / taluk / district / constituency / PIN / police station / ward is this?"*, and at sea *"whose waters is this?"*. Map views add roads with highway numbers, railways, rivers and lakes, and terrain (contours, 3D, height on tap). User research said that tap-for-every-jurisdiction view is the most wanted feature; protect it.
+A Google-Maps-like web app (installable PWA) for India, and later the world. Administrative borders change with zoom (country → state → district → taluk/tehsil → village), and one tap answers *"which village / panchayat / taluk / district / constituency / PIN / police station / ward is this?"*, and at sea *"whose waters is this?"*. Map views add every road with highway numbers, railways and stations worldwide, airports worldwide, rivers and lakes, and terrain (contours, 3D, height on tap). Outside India the sheet gives the nearest postal code. User research said that tap-for-every-jurisdiction view is the most wanted feature; protect it.
 
 ## Hard rules
 - **Never use Google Maps data** (tiles, API results, scraping). The base map is OpenStreetMap via OpenFreeMap; boundaries come from open datasets listed in `docs/DATA_SOURCES.md`. Add every new source there with its licence, and to the layer's `attribution` in `config/layers.json`.
@@ -37,7 +37,7 @@ python pipeline/serve.py                   # http://localhost:8000
 - **CI result:** every workflow run force-pushes `report.md`, `log-tail.txt`, `sizes.txt` and `RUN.txt` to the **`build-reports`** branch (job `report`). Read them after pushing. That is the quickest way to see what CI did.
 - **Data cache:** builds are cached under `data-<hash of build.py/requirements/layers.json>-<month>-<options>-<run id>`; pushes that only touch the app reuse the newest one. Run the workflow manually with *rebuild* to force fresh data.
 - **App:** test at phone width (~400px): tap → sheet lists every layer and the height; search "kolar" → district outlined; search "560001" → PIN area; deep link `#map=11/12.97/77.59&at=12.97,77.59` opens the sheet; `&at=9.95,76.10` → "Territorial sea of India" with sea depth; Layers → Map views → roads/rail/water/terrain/3D; KML download opens in Google Earth.
-- **Browser tests:** `python tests/test_app.py` (setup at the top of the file). It replaces OpenFreeMap, Mapterhorn, AWS and unpkg with synthetic data, so it runs without network access; `tests/make_sea_sample.py` lets `build.py --only sea` run offline too.
+- **Browser tests:** `python tests/test_app.py` (setup at the top of the file; `tests/make_places_sample.py` stands in for Overture stations and GeoNames postal codes). It replaces OpenFreeMap, Mapterhorn, AWS and unpkg with synthetic data, so it runs without network access; `tests/make_sea_sample.py` lets `build.py --only sea` run offline too.
 - Bump the `?v=` cache key? Not needed: the app appends `build.json`'s `built` timestamp to data URLs.
 
 ## Conventions
@@ -49,6 +49,9 @@ python pipeline/serve.py                   # http://localhost:8000
 - A builder can put extra tile layers into its .pmtiles file through `EXTRA[lid] = {name: GeoDataFrame}` (the sea layer's `sea_lines`). `_nolabel` (bool column) skips a feature in `<layer>_label`.
 - `draw: "sea"` in layers.json switches on the sea drawing (tinted 12/24 nm bands, lines from `sea_lines`); `rank` orders overlapping zones in "what's here" (most specific first). `on: true` shows an overlay by default, also for people who already have saved layer settings.
 - Map views (roads, rail, water, terrain, 3D) are style layers with `metadata['bm:view']` drawn from the OpenFreeMap `openmaptiles` source; terrain and 3D rebuild the style (they add raster-dem sources and load maplibre-contour from unpkg on first use).
+- **Places** (`places` in layers.json: `rail`, `airport`) are point layers drawn by a map view (`view`), searchable, tappable (`poiAt()` → `showHere(ll, {poi})`, link param `poi=<layer>:<fid>`), never part of the boundary lookup. `geom: "point"` layers get no `<layer>_label` layer. Per-feature zoom: columns `_minzoom` / `_maxzoom` become tippecanoe's per-feature zoom range (any `_` column is never written as a property).
+- `lookup: "nearest"` (postal): not a polygon test; `nearestPostal()` reads the point tile (and neighbours near an edge) and keeps the nearest point in the tapped country (`iso2` on the country layer).
+- Station and airport icons are drawn on a canvas at runtime (`ICON_DRAW`, added on `styleimagemissing`), so there is no sprite file.
 - Heights: `heightAt()` decodes one terrarium tile with a 2D canvas (works without WebGL): Mapterhorn z12 on land, AWS terrain tiles z7 at sea.
 
 ## Adding a layer (checklist)

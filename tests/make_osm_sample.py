@@ -23,7 +23,11 @@ def main():
     metro = LineString([(77.52, 12.98), (77.57, 12.976), (77.64, 12.98)])
     river = LineString([(77.30, 13.30), (77.45, 13.20), (77.60, 13.15), (77.80, 13.05)])
     stream = LineString([(77.62, 13.02), (77.64, 13.05), (77.66, 13.09)])
-    write("transportation", [({"class": "trunk"}, nh), ({"class": "primary"}, sh), ({"class": "motorway"}, mw),
+    minor = LineString([(77.60, 13.000), (77.62, 13.004), (77.64, 13.000)])
+    track = LineString([(77.60, 13.010), (77.64, 13.012)])
+    path = LineString([(77.60, 13.016), (77.64, 13.018)])
+    write("transportation", [({"class": "minor"}, minor), ({"class": "track"}, track), ({"class": "path"}, path),
+                             ({"class": "trunk"}, nh), ({"class": "primary"}, sh), ({"class": "motorway"}, mw),
                              ({"class": "rail", "subclass": "rail"}, rail), ({"class": "transit", "subclass": "subway"}, metro)])
     write("transportation_name", [({"class": "trunk", "ref": "NH44", "name": "Bellary Road"}, nh),
                                   ({"class": "primary", "ref": "SH9", "name": "Hosur Road"}, sh), ({"class": "motorway", "name": "Expressway"}, mw)])

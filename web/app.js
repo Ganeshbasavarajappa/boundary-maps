@@ -23,12 +23,14 @@ const CONTOURS_JS = 'https://unpkg.com/maplibre-contour@0.2.0/dist/index.min.js'
 const VIEWS = [
   { id: 'roads', label: 'Roads and highway numbers' },
   { id: 'rail', label: 'Railways and stations' },
+  { id: 'air', label: 'Airports' },
   { id: 'water', label: 'Rivers, lakes and tanks' },
   { id: 'terrain', label: 'Terrain and contour lines' },
   { id: '3d', label: '3D: tilt and turn the map' },
 ];
 const LEVELS = ['village', 'taluk', 'district', 'state', 'country'];          // most detailed first
-const ROWS = [...LEVELS, 'ac', 'pc', 'pin', 'police', 'ward', 'sea'];
+const ROWS = [...LEVELS, 'ac', 'pc', 'pin', 'postal', 'police', 'ward', 'sea'];
+const POI_LAYERS = ['v_station', 'v_station_all', 'v_airport'];   // tappable symbols: a tap on one opens its details
 const ICON = {
   share: '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.9l7.6-3.8M8.2 13.1l7.6 3.8"/></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>',
@@ -47,7 +49,7 @@ const store = {
 };
 async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${r.status} ${url}`); return r.json(); }
 
-let CFG, BUILD, LAYERS = [], map, geo, V = '';
+let CFG, BUILD, LAYERS = [], PLACES = [], map, geo, V = '';
 const BY = {}, PM = {}, HEAD = {};
 let base = store.get('base', 'streets');
 let visible = new Set();
@@ -72,16 +74,18 @@ async function init() {
   const present = new Set(BUILD.layers);
   LAYERS = [...CFG.levels.map(l => ({ ...l, kind: 'level' })), ...CFG.overlays.map(l => ({ ...l, kind: 'overlay' }))]
     .filter(l => present.has(l.id));
-  LAYERS.forEach(L => { BY[L.id] = L; L.keys = (BUILD.parts?.[L.id] || []).map(p => `${L.id}--${p}`); if (!L.keys.length) L.keys = [L.id]; });
+  PLACES = (CFG.places || []).map(l => ({ ...l, kind: 'place' })).filter(l => present.has(l.id));   // stations, airports: drawn by map views
+  [...LAYERS, ...PLACES].forEach(L => { BY[L.id] = L; L.keys = (BUILD.parts?.[L.id] || []).map(p => `${L.id}--${p}`); if (!L.keys.length) L.keys = [L.id]; });
   visible = new Set(store.get('visible', LAYERS.filter(l => l.kind === 'level' || l.on).map(l => l.id)).filter(id => BY[id]));
   // a layer added since this browser last opened the app is shown if it is on by default
   const known = new Set(store.get('known', ['country', 'state', 'district', 'taluk', 'village', 'ac', 'pc', 'pin', 'police', 'ward']));
   LAYERS.forEach(L => { if (!known.has(L.id) && (L.kind === 'level' || L.on)) visible.add(L.id); });
   store.set('known', [...new Set([...known, ...LAYERS.map(l => l.id)])]);
 
+  try { maplibregl.setRTLTextPlugin('https://unpkg.com/@mapbox/mapbox-gl-rtl-text@0.3.0/dist/mapbox-gl-rtl-text.js', true); } catch { /* already set */ }
   const proto = new pmtiles.Protocol();
   maplibregl.addProtocol('pmtiles', proto.tile);
-  for (const L of LAYERS) for (const key of L.keys) {
+  for (const L of [...LAYERS, ...PLACES]) for (const key of L.keys) {
     const p = new pmtiles.PMTiles(new URL(`tiles/${key}.pmtiles?v=${V}`, location.href).href);
     proto.add(p); PM[key] = p;
   }
@@ -90,9 +94,7 @@ async function init() {
     notice('This browser has WebGL turned off, so the map can’t be drawn. Search and “What’s at my location” still work.');
     $('#layersBtn').hidden = true; $('#measureBtn').hidden = true;
     bindUI();
-    const q0 = hashParams();
-    if (q0.at) { const [lat, lng] = q0.at.split(',').map(Number); if (Number.isFinite(lat) && Number.isFinite(lng)) showHere({ lng, lat }, { keepView: true }); }
-    else if (q0.sel) { const [key, fid] = q0.sel.split(':'), id = key.split('--')[0]; if (BY[id] && +fid) openFeature(id, +fid, q0.n ? { n: q0.n } : null, { keepView: true, key }); }
+    openFromHash(hashParams());
     return;
   }
   map = new maplibregl.Map({
@@ -110,23 +112,17 @@ async function init() {
   map.on('click', e => {
     if (measuring) return addPoint(e.lngLat);
     clearTimeout(tapTimer);
-    tapTimer = setTimeout(() => showHere(e.lngLat), 280);
+    const poi = poiAt(e.point);
+    tapTimer = setTimeout(() => (poi ? showHere(poi.ll, { poi }) : showHere(e.lngLat)), 280);
   });
+  map.on('styleimagemissing', e => { if (ICON_DRAW[e.id]) map.addImage(e.id, drawIcon(e.id), { pixelRatio: 2 }); });
   map.on('dblclick', () => clearTimeout(tapTimer));
   map.on('zoomstart', () => clearTimeout(tapTimer));
   map.on('style.load', () => { drawMeasure(); if (selected) paintSel(selected, true); apply3D(); });
   bindUI();
 
   const q = hashParams();
-  map.once('load', () => {
-    if (q.at) {
-      const [lat, lng] = q.at.split(',').map(Number);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) showHere({ lng, lat }, { keepView: true });
-    } else if (q.sel) {
-      const [key, fid] = q.sel.split(':'), id = key.split('--')[0];
-      if (BY[id] && +fid) openFeature(id, +fid, q.n ? { n: q.n } : null, { keepView: true, key });
-    }
-  });
+  map.once('load', () => openFromHash(q));
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
@@ -180,15 +176,16 @@ async function buildStyle(waitForContours = true) {
   const vis = L => ({ visibility: visible.has(L.id) ? 'visible' : 'none' });
   const each = (list, fn) => list.forEach(L => L.keys.forEach(k => fn(L, k)));
   const add = (k, layer) => s.layers.push({ ...layer, metadata: { 'bm:key': k } });   // setVisible finds a layer's parts by this key
-  each(LAYERS, (L, k) => { s.sources['s_' + k] = { type: 'vector', url: 'pmtiles://' + PM[k].source.getKey() }; });
+  each([...LAYERS, ...PLACES], (L, k) => { s.sources['s_' + k] = { type: 'vector', url: 'pmtiles://' + PM[k].source.getKey() }; });
   const small = [...LAYERS].reverse();       // most detailed first, so bigger borders draw on top
-  each(small, (L, k) => {
+  const areas = LAYERS.filter(L => L.geom !== 'point'), dots = LAYERS.filter(L => L.geom === 'point');
+  each(small.filter(L => L.geom !== 'point'), (L, k) => {
     const sea = L.draw === 'sea';             // sea zones also tint the 12 and 24 nautical mile bands
     add(k, { id: 'f_' + k, type: 'fill', source: 's_' + k, 'source-layer': L.id, minzoom: sea ? 3 : L.tiles[0], layout: vis(L),
       paint: { 'fill-color': sea ? (sat ? '#7dd3fc' : '#0284c7') : '#2563eb',
         'fill-opacity': sea ? ['case', sel, 0.22, ['match', ['get', 'rank'], 0, 0.18, 1, 0.13, 2, 0.06, 0]] : ['case', sel, 0.14, 0] } });
   });
-  each(small, (L, k) => {
+  each(small.filter(L => L.geom !== 'point'), (L, k) => {
     if (L.draw === 'sea') return seaLines(L, k, sat).forEach(l => add(k, { ...l, layout: { ...l.layout, ...vis(L) } }));
     const w = L.width, stops = [];
     for (let i = 0; i < w.length; i += 2) stops.push(w[i], w[i + 1]);
@@ -197,12 +194,20 @@ async function buildStyle(waitForContours = true) {
       paint: { 'line-color': sat ? lighten(L.color) : L.color, 'line-width': ['interpolate', ['linear'], ['zoom'], ...stops], 'line-opacity': 0.9,
         ...(L.dash ? { 'line-dasharray': L.dash } : {}) } });
   });
-  each(LAYERS, (L, k) => {
+  each(areas, (L, k) => {
     add(k, { id: 'h_' + k, type: 'line', source: 's_' + k, 'source-layer': L.id, layout: { ...vis(L), 'line-join': 'round' },
       paint: { 'line-color': '#2563eb', 'line-width': ['case', sel, 4, 0], 'line-opacity': ['case', sel, 1, 0] } });
   });
-  s.layers.push(...vl.labels);
-  each(LAYERS, (L, k) => {
+  each(dots, (L, k) => {   // point overlays (postal codes): a dot and the code, from their own zoom
+    add(k, { id: 'l_' + k, type: 'circle', source: 's_' + k, 'source-layer': L.id, minzoom: L.minzoom, layout: vis(L),
+      paint: { 'circle-radius': 3, 'circle-color': L.color, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1 } });
+  });
+  each(dots, (L, k) => {
+    add(k, { id: 'n_' + k, type: 'symbol', source: 's_' + k, 'source-layer': L.id, minzoom: L.labels[0],
+      layout: { ...vis(L), 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 11, 'text-anchor': 'top', 'text-offset': [0, 0.5] },
+      paint: { 'text-color': sat ? '#fff' : L.color, 'text-halo-color': halo, 'text-halo-width': 1.5 } });
+  });
+  each(areas, (L, k) => {
     add(k, { id: 'n_' + k, type: 'symbol', source: 's_' + k, 'source-layer': L.id + '_label',
       minzoom: L.labels[0], maxzoom: L.labels[1],
       layout: { ...vis(L), 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': L.kind === 'level' ? 12.5 : 11,
@@ -215,6 +220,7 @@ async function buildStyle(waitForContours = true) {
         paint: { 'text-color': sat ? '#e0f2fe' : '#075985', 'text-halo-color': halo, 'text-halo-width': 1.4 } });
     }
   });
+  s.layers.push(...vl.labels);   // stations, airports, road numbers: above the border labels, so they win label collisions
   s.sources.measure = { type: 'geojson', data: { type: 'FeatureCollection', features: [] } };
   s.layers.push({ id: 'm_fill', type: 'fill', source: 'measure', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#f59e0b', 'fill-opacity': 0.18 } });
   s.layers.push({ id: 'm_line', type: 'line', source: 'measure', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#d97706', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
@@ -287,6 +293,18 @@ function viewLayers(sat, hasContours) {
   const major = cls('motorway', 'trunk', 'primary', 'secondary');
   const color = ['match', ['get', 'class'], 'motorway', '#b91c1c', 'trunk', '#ea580c', 'primary', '#f59e0b', 'secondary', '#facc15', '#fde68a'];
   const wid = (m, t, p, o) => ['match', ['get', 'class'], 'motorway', m, 'trunk', t, 'primary', p, o];
+  // every other road OpenStreetMap has (the tiles carry them from zoom 12-14): drawn first, so the big roads sit on top
+  const local = cls('tertiary', 'minor', 'service', 'busway');
+  lay('lines', 'roads', { id: 'road_local_case', type: 'line', 'source-layer': 'transportation', minzoom: 9, filter: ['all', local, notTunnel],
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': sat ? 'rgba(15,23,42,.6)' : '#9ca3af', 'line-width': z(9, ['match', ['get', 'class'], 'tertiary', 1.6, 0.8], 13, ['match', ['get', 'class'], 'tertiary', 5, 'service', 2.4, 3.6], 16, ['match', ['get', 'class'], 'tertiary', 13, 'service', 6, 10]) } });
+  lay('lines', 'roads', { id: 'road_local', type: 'line', 'source-layer': 'transportation', minzoom: 9, filter: ['all', local, notTunnel],
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': ['match', ['get', 'class'], 'tertiary', '#fde68a', '#ffffff'], 'line-width': z(9, ['match', ['get', 'class'], 'tertiary', 0.9, 0.4], 13, ['match', ['get', 'class'], 'tertiary', 3.6, 'service', 1.4, 2.6], 16, ['match', ['get', 'class'], 'tertiary', 11, 'service', 4.5, 8]) } });
+  lay('lines', 'roads', { id: 'road_track', type: 'line', 'source-layer': 'transportation', minzoom: 12, filter: ['==', ['get', 'class'], 'track'],
+    paint: { 'line-color': sat ? '#fde68a' : '#a16207', 'line-width': z(12, 0.8, 16, 2.4), 'line-dasharray': [3, 1.5] } });
+  lay('lines', 'roads', { id: 'road_path', type: 'line', 'source-layer': 'transportation', minzoom: 14, filter: ['==', ['get', 'class'], 'path'],
+    layout: { 'line-cap': 'round' }, paint: { 'line-color': sat ? '#f1f5f9' : '#64748b', 'line-width': z(14, 0.8, 17, 2), 'line-dasharray': [0, 2] } });
   lay('lines', 'roads', { id: 'road_case', type: 'line', 'source-layer': 'transportation', minzoom: 5, filter: ['all', major, notTunnel],
     layout: { 'line-join': 'round', 'line-cap': 'round' },
     paint: { 'line-color': sat ? 'rgba(15,23,42,.7)' : '#fff', 'line-width': z(5, wid(2.4, 2.2, 1.4, 1), 10, wid(6, 5.4, 4.2, 3.2), 15, wid(15, 13, 11, 9)) } });
@@ -304,21 +322,49 @@ function viewLayers(sat, hasContours) {
       paint: { 'text-color': sat ? '#fff' : '#334155', 'text-halo-color': halo, 'text-halo-width': 1.3 } });
   }
 
-  // railways (track pattern), metro lines, stations
+  // railways (track pattern), metro lines; overview lines and stations worldwide from our own rail tiles
   const rail = ['all', ['==', ['get', 'class'], 'rail'], notTunnel];
+  if (BY.rail) {   // Natural Earth overview lines until OpenStreetMap's railways are in the tiles (main lines from 8, all from 10)
+    lay('lines', 'rail', { id: 'rail_overview', type: 'line', source: 's_' + BY.rail.keys[0], 'source-layer': 'rail_lines', maxzoom: 10,
+      filter: ['==', ['get', 'kind'], 'rail'], layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': sat ? '#f8fafc' : '#374151', 'line-width': z(3, 0.5, 6, 1, 9, 1.8), 'line-opacity': z(9.2, 0.9, 10, 0) } });
+  }
   lay('lines', 'rail', { id: 'rail', type: 'line', 'source-layer': 'transportation', minzoom: 4, filter: rail,
     paint: { 'line-color': sat ? '#f8fafc' : '#1f2937', 'line-width': z(4, 0.6, 8, 1.4, 12, 3, 16, 5) } });
   lay('lines', 'rail', { id: 'rail_ties', type: 'line', 'source-layer': 'transportation', minzoom: 8, filter: rail,
     paint: { 'line-color': sat ? '#1f2937' : '#fff', 'line-width': z(8, 0.6, 12, 1.6, 16, 3), 'line-dasharray': [3, 3] } });
   lay('lines', 'rail', { id: 'metro', type: 'line', 'source-layer': 'transportation', minzoom: 9, filter: ['==', ['get', 'class'], 'transit'],
     layout: { 'line-cap': 'round' }, paint: { 'line-color': '#7c3aed', 'line-width': z(9, 1, 12, 2.5, 16, 5) } });
-  const station = ['all', cls('railway', 'rail'), ['!', ['match', ['get', 'subclass'], ['subway_entrance', 'train_station_entrance', 'tram_stop', 'platform'], true, false]]];
-  lay('labels', 'rail', { id: 'station', type: 'circle', 'source-layer': 'poi', minzoom: 11, filter: station,
-    paint: { 'circle-radius': z(11, 3, 15, 6.5), 'circle-color': '#fff', 'circle-stroke-width': z(11, 1.5, 15, 2.5),
-      'circle-stroke-color': ['match', ['get', 'subclass'], ['subway', 'light_rail', 'monorail'], '#7c3aed', '#1f2937'] } });
-  lay('labels', 'rail', { id: 'station_name', type: 'symbol', 'source-layer': 'poi', minzoom: 11.5, filter: ['all', station, ['has', 'name']],
-    layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 11.5, 'text-anchor': 'top', 'text-offset': [0, 0.8], 'text-max-width': 8 },
-    paint: { 'text-color': sat ? '#fff' : '#111827', 'text-halo-color': halo, 'text-halo-width': 1.5 } });
+  if (BY.rail) {   // stations: big junctions from zoom 7, other stations from 8-9, halts and metro from 11; the code in brackets
+    const station = (id, extra) => lay('labels', 'rail', { id, type: 'symbol', source: 's_' + BY.rail.keys[0], 'source-layer': 'rail', ...extra,
+      layout: { 'icon-image': ['match', ['get', 'kind'], 'metro', 'bm-metro', 'halt', 'bm-halt', 'bm-train'],
+        'icon-size': z(6, 0.75, 12, 1), 'symbol-sort-key': ['get', 'z'], 'text-optional': true,
+        'text-field': ['case', ['has', 'ref'], ['concat', ['get', 'name'], ' (', ['get', 'ref'], ')'], ['get', 'name']],
+        'text-font': FONT, 'text-size': ['case', ['<=', ['get', 'z'], 7], 12, 11], 'text-max-width': 9,
+        'text-variable-anchor': ['top', 'bottom', 'right', 'left'], 'text-radial-offset': 0.95, 'text-justify': 'auto', ...extra.layout },
+      paint: { 'text-color': sat ? '#fff' : '#111827', 'text-halo-color': halo, 'text-halo-width': 1.5 } });
+    station('station', { maxzoom: 11, layout: {} });                                    // zoomed out: stations take turns, so the map stays readable
+    station('station_all', { minzoom: 11, layout: { 'icon-allow-overlap': true } });   // zoomed in: every station's icon, names where they fit
+  } else {   // no rail layer in this build: OpenFreeMap's stations (they start at zoom 12)
+    const omt = ['all', cls('railway', 'rail'), ['!', ['match', ['get', 'subclass'], ['subway_entrance', 'train_station_entrance', 'tram_stop', 'platform'], true, false]]];
+    lay('labels', 'rail', { id: 'station_osm', type: 'symbol', 'source-layer': 'poi', minzoom: 12, filter: ['all', omt, ['has', 'name']],
+      layout: { 'icon-image': 'bm-train', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 11.5, 'text-optional': true,
+        'text-variable-anchor': ['top', 'bottom', 'right', 'left'], 'text-radial-offset': 0.95, 'text-max-width': 8 },
+      paint: { 'text-color': sat ? '#fff' : '#111827', 'text-halo-color': halo, 'text-halo-width': 1.5 } });
+  }
+  if (BY.airport) {   // airports: big international ones from zoom 3 (code only until zoom 8), others with flights from 5, airfields from 7
+    const src = 's_' + BY.airport.keys[0];
+    lay('lines', 'air', { id: 'runway', type: 'line', source: src, 'source-layer': 'runways', minzoom: 9,
+      paint: { 'line-color': sat ? '#e2e8f0' : '#64748b', 'line-width': z(9, 1.5, 12, 5, 15, 22) } });
+    lay('labels', 'air', { id: 'airport', type: 'symbol', source: src, 'source-layer': 'airport',
+      layout: { 'icon-image': ['match', ['get', 'kind'], 'international', 'bm-air-intl', 'scheduled', 'bm-air-dom', 'bm-air-field'],
+        'icon-size': z(3, 0.8, 8, 1), 'symbol-sort-key': ['match', ['get', 'kind'], 'international', 0, 'scheduled', 1, 2], 'text-optional': true,
+        'text-field': ['step', ['zoom'], ['coalesce', ['get', 'iata'], ['get', 'name']], 8,
+          ['case', ['has', 'iata'], ['concat', ['get', 'name'], ' (', ['get', 'iata'], ')'], ['get', 'name']]],
+        'text-font': FONT, 'text-size': 11.5, 'text-max-width': 9,
+        'text-variable-anchor': ['top', 'bottom', 'right', 'left'], 'text-radial-offset': 1, 'text-justify': 'auto' },
+      paint: { 'text-color': sat ? '#e0f2fe' : '#0c4a6e', 'text-halo-color': halo, 'text-halo-width': 1.5 } });
+  }
   return out;
 }
 
@@ -382,6 +428,133 @@ async function setView(id, on) {
   } else {
     for (const l of map.getStyle()?.layers || []) if (l.metadata?.['bm:view'] === id) map.setLayoutProperty(l.id, 'visibility', on ? 'visible' : 'none');
   }
+}
+
+/* ------------------------------------------------------------------ icons drawn in the page (no icon files to fetch) */
+const ICON_DRAW = {
+  'bm-train': g => { tile(g, '#1f2937'); train(g, '#fff'); },
+  'bm-halt': g => { tile(g, '#4b5563', 4); train(g, '#fff'); },
+  'bm-metro': g => { tile(g, '#7c3aed', 11); g.fillStyle = '#fff'; g.font = 'bold 12px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('M', 11, 11.5); },
+  'bm-air-intl': g => { tile(g, '#0369a1', 11); plane(g); },
+  'bm-air-dom': g => { tile(g, '#0ea5e9', 11); plane(g); },
+  'bm-air-field': g => { tile(g, '#64748b', 11); plane(g); },
+};
+function rrect(g, x, y, w, h, r) {   // canvas roundRect is missing before iOS 16
+  r = Math.min(r, w / 2, h / 2);
+  g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+function tile(g, color, r = 5) {   // 22 px rounded square (r 11: circle) with a white edge
+  g.fillStyle = '#fff'; rrect(g, 0, 0, 22, 22, r + 1); g.fill();
+  g.fillStyle = color; rrect(g, 1.5, 1.5, 19, 19, r); g.fill();
+}
+function train(g, c) {
+  g.fillStyle = c; rrect(g, 6.5, 4, 9, 10.5, 2.5); g.fill();
+  g.fillStyle = '#1f2937'; g.fillRect(8, 5.8, 6, 3.4);
+  g.beginPath(); g.arc(8.8, 12, 0.9, 0, 7); g.arc(13.2, 12, 0.9, 0, 7); g.fill();
+  g.strokeStyle = c; g.lineWidth = 1.4; g.beginPath(); g.moveTo(8.5, 15); g.lineTo(7, 18); g.moveTo(13.5, 15); g.lineTo(15, 18); g.stroke();
+}
+function plane(g) {
+  g.fillStyle = '#fff'; g.beginPath();
+  for (const [x, y] of [[11, 3.5], [12, 5], [12, 9], [17.5, 12.4], [17.5, 13.8], [12, 12.2], [12, 15.8], [13.8, 17.2], [13.8, 18.4], [11, 17.6],
+    [8.2, 18.4], [8.2, 17.2], [10, 15.8], [10, 12.2], [4.5, 13.8], [4.5, 12.4], [10, 9], [10, 5]]) g.lineTo(x, y);
+  g.closePath(); g.fill();
+}
+function drawIcon(id) {
+  const c = Object.assign(document.createElement('canvas'), { width: 44, height: 44 }), g = c.getContext('2d');
+  g.scale(2, 2); ICON_DRAW[id](g);
+  return g.getImageData(0, 0, 44, 44);
+}
+
+/* ------------------------------------------------------------------ places: stations and airports */
+function poiAt(pt) {
+  const layers = POI_LAYERS.filter(id => map.getLayer(id) && map.getLayoutProperty(id, 'visibility') !== 'none');
+  const near = f => { const q = map.project(f.geometry.coordinates); return (q.x - pt.x) ** 2 + (q.y - pt.y) ** 2; };
+  const f = (layers.length ? map.queryRenderedFeatures([[pt.x - 16, pt.y - 16], [pt.x + 16, pt.y + 16]], { layers }) : [])
+    .filter(f => near(f) <= 16 ** 2).sort((a, b) => near(a) - near(b))[0];   // the icon under the finger, not its label
+  if (!f) return null;
+  const [lng, lat] = f.geometry.coordinates;
+  return { layer: f.layer.id.startsWith('v_station') ? 'rail' : 'airport', fid: f.id ?? f.properties.fid, props: f.properties, ll: { lng, lat } };
+}
+// A place's details from its tile (for search results and shared links, where nothing is drawn yet)
+async function placeAt(id, fid, lng, lat) {
+  const L = BY[id], z = L.tiles[1], t = MVT.tileAt(lng, lat, z);
+  const r = await PM[L.keys[0]].getZxy(z, t.x, t.y);
+  const here0 = { lng, lat };
+  const near = (r?.data ? MVT.points(r.data, id, t) : []).filter(p => distKm(p, here0) < 0.15)   // ids change between builds; the spot doesn't
+    .sort((a, b) => (b.id === fid) - (a.id === fid) || distKm(a, here0) - distKm(b, here0));
+  return near[0] || null;
+}
+async function openPlace(id, fid, ll, opts = {}) {
+  const L = BY[id];
+  if (L.view && !views.has(L.view) && map) { await setView(L.view, true); if (!$('#panel').hidden) layersPanel(); }
+  if (!opts.keepView && map) {
+    const pad = fitPad();
+    map.flyTo({ center: ll, zoom: id === 'airport' ? 12 : 14, offset: [(pad.left - pad.right) / 2, (pad.top - pad.bottom) / 2], duration: 1200 });
+  }
+  const p = await placeAt(id, fid, ll.lng, ll.lat).catch(() => null);
+  showHere(p ? { lng: p.lng, lat: p.lat } : ll, { keepView: true, poi: { layer: id, fid, props: p?.props || {} } });
+}
+function poiHTML(poi) {
+  const p = poi.props, L = BY[poi.layer], kindWord = poiKind(poi), extra = [], links = [];
+  if (poi.layer === 'rail') {
+    if (p.ref) extra.push(`Station code ${p.ref}`);
+    if (p.op) extra.push(p.op);
+    if (p.wd) links.push(`<a href="https://www.wikidata.org/wiki/${encodeURIComponent(p.wd)}" target="_blank" rel="noopener">Wikidata</a>`);
+  } else {
+    if (p.iata) extra.push(`IATA ${p.iata}`);
+    if (p.icao) extra.push(`ICAO ${p.icao}`);
+    if (p.city) extra.push(p.city);
+    if (/^https?:\/\//.test(p.web || '')) links.push(`<a href="${esc(p.web)}" target="_blank" rel="noopener">Website</a>`);
+    if (/^https?:\/\//.test(p.wiki || '')) links.push(`<a href="${esc(p.wiki)}" target="_blank" rel="noopener">Wikipedia</a>`);
+  }
+  return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc(kindWord)}</span>
+    <span class="v plain">${esc(p.name || '')}${extra.length ? `<small>${esc(extra.join(' · '))}</small>` : ''}${links.length ? `<small class="links">${links.join(' · ')}</small>` : ''}</span></div>`;
+}
+function poiKind(poi) {
+  const k = poi.props.kind;
+  return poi.layer === 'rail' ? ({ halt: 'Railway halt', metro: 'Metro station' }[k] || 'Railway station')
+    : ({ international: 'International airport', scheduled: 'Airport (scheduled flights)' }[k] || 'Airfield (no scheduled flights)');
+}
+
+/* ------------------------------------------------------------------ nearest postal code (outside India) */
+function distKm(a, b) {
+  const R = 6371, rad = Math.PI / 180, dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+// GeoNames lists some territories under their own code where Natural Earth keeps them inside the country
+const POSTAL_ALSO = { FR: ['RE', 'GF', 'GP', 'MQ', 'YT', 'PM', 'BL', 'MF'], NO: ['SJ'], FI: ['AX'] };
+const pointTiles = new Map();   // 'key/z/x/y' -> Promise<points>, the last few decoded
+function tilePoints(L, z, x, y) {
+  const id = `${L.keys[0]}/${z}/${x}/${y}`;
+  if (!pointTiles.has(id)) {
+    pointTiles.set(id, PM[L.keys[0]].getZxy(z, x, y).then(r => (r?.data ? MVT.points(r.data, L.id, { z, x, y }) : [])).catch(() => []));
+    if (pointTiles.size > 12) pointTiles.delete(pointTiles.keys().next().value);
+  }
+  return pointTiles.get(id);
+}
+async function nearestPostal(ll, iso2) {
+  const L = LAYERS.find(l => l.lookup === 'nearest');
+  if (!L || !iso2 || iso2 === 'IN') return null;   // India has PIN code areas
+  const codes = new Set([iso2, ...(POSTAL_ALSO[iso2] || [])]), MAX = 30;
+  const z = L.tiles[1], t = MVT.tileAt(ll.lng, ll.lat, z), w = 40075 * Math.cos(ll.lat * Math.PI / 180) / 2 ** z;   // tile width, km
+  let best = null;
+  const scan = async (dx, dy) => {
+    for (const p of await tilePoints(L, z, t.x + dx, t.y + dy)) {
+      if (!codes.has(p.props.cc)) continue;
+      const d = distKm(ll, p);
+      if (!best || d < best.d) best = { ...p, d, key: L.keys[0] };
+    }
+  };
+  await scan(0, 0);
+  // a neighbouring tile is read only if its edge is nearer than the best code so far
+  const ex = [t.fx * w, (1 - t.fx) * w], ey = [t.fy * w, (1 - t.fy) * w];
+  for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+    const edge = Math.hypot(dx ? ex[dx > 0 ? 1 : 0] : 0, dy ? ey[dy > 0 ? 1 : 0] : 0);
+    if (edge < (best?.d ?? MAX)) await scan(dx, dy);
+  }
+  return best && best.d < MAX ? best : null;
 }
 
 /* ------------------------------------------------------------------ height and sea depth at a point */
@@ -485,7 +658,7 @@ function select(key, fid) {          // key = layer id, or "village--<part>" for
 /* ------------------------------------------------------------------ what's here */
 async function lookup(lng, lat) {
   const hits = {};
-  await Promise.all(LAYERS.flatMap(L => L.keys.map(async key => {
+  await Promise.all(LAYERS.filter(L => L.lookup !== 'nearest').flatMap(L => L.keys.map(async key => {   // points (postal) are matched by distance
     try {
       const p = PM[key];
       const h = HEAD[key] || (HEAD[key] = await p.getHeader());
@@ -506,15 +679,18 @@ async function showHere(ll, opts = {}) {
   $('#results').hidden = true; closePanel();
   openSheet('<div class="loading">Looking up this spot…</div>');
   const hits = await lookup(ll.lng, ll.lat);
+  const post = await nearestPostal(ll, hits.country?.props.iso2).catch(() => null);
+  if (post) hits.postal = { id: post.id, key: post.key, lng: post.lng, lat: post.lat, props: { ...post.props, km: post.d } };
   if (my !== sheetSeq) return;
   const top = LEVELS.find(id => hits[id]);
-  here = { ll, hits, land: !!top, elev: undefined, title: top ? hits[top].props.name : hits.sea ? hits.sea.props.name : 'Unmapped area' };
+  here = { ll, hits, land: !!top, elev: undefined, poi: opts.poi || null,
+    title: opts.poi?.props.name || (top ? hits[top].props.name : hits.sea ? hits.sea.props.name : 'Unmapped area') };
   const z = map ? map.getZoom() : 99;
   const pick = LEVELS.find(id => hits[id] && visible.has(id) && z >= BY[id].minzoom - 0.5) || top || (hits.sea ? 'sea' : null);
   select(pick ? hits[pick].key : null, pick ? hits[pick].id : 0);
   if (!opts.keepView && map && map.getZoom() < 4) map.easeTo({ center: ll, zoom: 6 });
   renderHere();
-  setHash({ at: `${ll.lat.toFixed(5)},${ll.lng.toFixed(5)}`, sel: null, n: null });
+  setHash({ at: `${ll.lat.toFixed(5)},${ll.lng.toFixed(5)}`, sel: null, n: null, poi: opts.poi ? `${opts.poi.layer}:${opts.poi.fid}` : null });
   const e = await heightAt(ll.lng, ll.lat, !!top).catch(() => null);   // land: Mapterhorn; sea: ocean depth grid
   if (my !== sheetSeq) return;
   here.elev = e;
@@ -540,9 +716,14 @@ function rowHTML(id, h) {
   }
   if (id === 'ac' && p.pc) extra.push(`Lok Sabha: ${p.pc}`);
   if (id === 'pin' && p.office) extra.push(p.office);
+  if (id === 'postal') {
+    extra.push([p.place, p.region].filter(Boolean).join(', '));
+    extra.push(`Nearest postal code, about ${Math.max(1, Math.round(p.km))} km away`);
+    if (['CA', 'NL', 'GB', 'IE', 'MT', 'CL', 'AR', 'BR', 'CN'].includes(p.cc)) extra.push('only the first part of the code');
+  }
   if (id === 'ward' && p.city) extra.push(p.city);
   if (p.note) extra.push(p.note);
-  return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc(id === 'sea' ? 'Sea zone' : L.label)}</span>
+  return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc({ sea: 'Sea zone', postal: 'Postal code' }[id] || L.label)}</span>
     <span class="v" data-show="${h.key}:${h.id}" role="button" tabindex="0">${esc(p.name)}${extra.length ? `<small>${esc(extra.join(' · '))}</small>` : ''}</span>
     ${L.export ? `<button class="dl" data-dl="${id}:${h.id}:kml" aria-label="Download ${esc(L.label)} boundary as KML">KML</button>` : ''}</div>`;
 }
@@ -552,19 +733,21 @@ function renderHere() {
   const top = LEVELS.find(id => hits[id]);
   const inKA = /karnataka/i.test(hits.state?.props.name || '');
   const saved = isSaved(ll);
-  const sub = top ? chainText(top, hits[top].props)
+  const where = top ? chainText(top, hits[top].props)
     : hits.sea ? (hits.sea.props.country ? `Sea · ${hits.sea.props.country}` : 'International waters')
     : 'No boundary data for this spot';
+  const sub = here.poi ? [poiKind(here.poi), [hits.district?.props.name, hits.state?.props.name || hits.country?.props.name].filter(Boolean).join(', ')].filter(Boolean).join(' · ') : where;
   openSheet(`
     <h2 class="sh-title">${esc(here.title)}</h2>
     <div class="sh-sub">${esc(sub)}</div>
-    <div class="rows">${shownRows(here).map(id => rowHTML(id, hits[id])).join('')}<div id="elevRow">${elevHTML()}</div></div>
+    <div class="rows">${here.poi ? poiHTML(here.poi) : ''}${shownRows(here).map(id => rowHTML(id, hits[id])).join('')}<div id="elevRow">${elevHTML()}</div></div>
     <div class="actions">
       <button data-act="share">${ICON.share}Share</button>
       <button data-act="save" aria-pressed="${saved}">${ICON.star}${saved ? 'Saved' : 'Save'}</button>
       <a href="https://www.google.com/maps/search/?api=1&query=${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}" target="_blank" rel="noopener">${ICON.pin}Google Maps</a>
       ${inKA ? `<a href="https://landrecords.karnataka.gov.in/" target="_blank" rel="noopener">${ICON.doc}Land records (Bhoomi)</a>` : ''}
       <a href="${esc(issueURL())}" target="_blank" rel="noopener">${ICON.flag}Report a wrong border</a>
+      <a href="https://www.openstreetmap.org/note/new#map=18/${ll.lat.toFixed(5)}/${ll.lng.toFixed(5)}" target="_blank" rel="noopener">${ICON.pin}Add a missing road or place</a>
     </div>
     <div class="coords">${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)}</div>
     ${inKA ? '<div class="note">Survey numbers and plot borders: use the Dishaank app (KSRSAC, Government of Karnataka).</div>' : ''}
@@ -648,7 +831,7 @@ async function search(text) {
   const nq = norm(first), filters = rest.map(norm).filter(Boolean);
   if (nq.length < 3) return null;
   const rows = await shard(nq.slice(0, 3));
-  const order = Object.fromEntries(LAYERS.map((l, i) => [l.id, i]));
+  const order = Object.fromEntries([...LAYERS, ...PLACES].map((l, i) => [l.id, i]));
   const out = [];
   for (const r of rows) {
     if (!BY[r.l]) continue;
@@ -678,7 +861,8 @@ function setupSearch() {
     input.value = r.d || r.n;
     $('#clearQ').hidden = false;
     if (!visible.has(r.l)) setVisible(r.l, true);
-    openFeature(r.l, r.f, r);
+    if (BY[r.l]?.kind === 'place') openPlace(r.l, r.f, { lng: r.c[0], lat: r.c[1] });
+    else openFeature(r.l, r.f, r);
   };
   input.addEventListener('input', () => {
     $('#clearQ').hidden = !input.value;
@@ -773,12 +957,13 @@ function layersPanel() {
     <h3>Base map</h3>${radio('streets', 'Streets (OpenStreetMap)')}${radio('satellite', 'Satellite (Sentinel-2, 2016)')}${radio('none', 'Borders only')}`);
 }
 function aboutPanel() {
-  const src = [...new Set(LAYERS.map(l => l.attribution))].map(a => `<li>${esc(a)}</li>`).join('');
+  const src = [...new Set([...LAYERS, ...PLACES].map(l => l.attribution))].map(a => `<li>${esc(a)}</li>`).join('');
   const counts = BUILD.counts || {};
   const n = id => (counts[id] ? Number(counts[id]).toLocaleString('en-IN') : null);
   openPanel(`<h2>Boundary Maps</h2>
     <p>Borders that change as you zoom: country, state, district, taluk and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits, Bengaluru wards and sea borders. Tap anywhere, on land or at sea, to see every jurisdiction for that spot and its height above sea level.</p>
-    <p>Map views (Layers button) show roads with highway numbers, railways and stations, rivers and lakes, and terrain with contour lines and 3D.</p>
+    <p>Map views (Layers button) show every road with highway numbers, railways and stations worldwide, airports worldwide, rivers and lakes, and terrain with contour lines and 3D. Tap a station or airport for its details. Outside India, the sheet shows the nearest postal code.</p>
+    <p>Roads, railways and places come from OpenStreetMap, which volunteers keep up to date. If a road is missing, use “Add a missing road or place” in the sheet: it leaves a note on OpenStreetMap at that spot for volunteer mappers. Once someone maps it, it appears here after the next map update.</p>
     <p>${[['village', 'villages'], ['taluk', 'taluks / tehsils'], ['district', 'districts'], ['ac', 'assembly constituencies'], ['pin', 'PIN code areas']].filter(([id]) => n(id)).map(([id, t]) => `<b>${n(id)}</b> ${t}`).join(' · ')}</p>
     <h3>Data sources</h3><ul>${src}<li>Base map, roads, railways and water © OpenStreetMap contributors, OpenFreeMap</li>
       <li>Heights and terrain: Mapterhorn (Copernicus GLO-30 DEM © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA); contour lines drawn with maplibre-contour</li>
@@ -832,19 +1017,22 @@ function notice(msg) { const n = $('#notice'); n.textContent = msg; n.hidden = f
 
 // a shared link opened in a tab that already shows the app only changes the hash: follow it
 // (the app's own hash updates use history.replaceState, which doesn't fire hashchange)
-function followHash() {
-  const q = hashParams();
+function openFromHash(q, jump = false) {
   if (q.at) {
     const [lat, lng] = q.at.split(',').map(Number);
-    if (Number.isFinite(lat) && Number.isFinite(lng)) {
-      const mz = (q.map || '').split('/');
-      if (map && mz.length >= 3) map.jumpTo({ zoom: +mz[0], center: [+mz[2], +mz[1]] });
-      showHere({ lng, lat }, { keepView: true });
-    }
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const mz = (q.map || '').split('/');
+    if (jump && map && mz.length >= 3) map.jumpTo({ zoom: +mz[0], center: [+mz[2], +mz[1]] });
+    const [pl, pf] = (q.poi || '').split(':');
+    if (BY[pl]?.kind === 'place' && +pf) openPlace(pl, +pf, { lng, lat }, { keepView: true });
+    else showHere({ lng, lat }, { keepView: true });
   } else if (q.sel) {
     const [key, fid] = q.sel.split(':'), id = key.split('--')[0];
-    if (BY[id] && +fid) openFeature(id, +fid, q.n ? { n: q.n } : null, { key });
+    if (BY[id] && +fid) openFeature(id, +fid, q.n ? { n: q.n } : null, { keepView: !jump, key });
   }
+}
+function followHash() {
+  openFromHash(hashParams(), true);
 }
 addEventListener('hashchange', followHash);
 
@@ -883,6 +1071,7 @@ function bindUI() {
       select(key, +fid);
       if (!map) return;
       if (BY[id].export) getJSON(`shapes/${id}/${fid}.json?v=${V}`).then(f => { const b = bboxOf(f.geometry); map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: fitPad(), maxZoom: 13 }); }).catch(() => {});
+      else if (id === 'postal' && here?.hits.postal) map.easeTo({ center: [here.hits.postal.lng ?? here.ll.lng, here.hits.postal.lat ?? here.ll.lat], zoom: Math.max(map.getZoom(), 13) });
       else if (here) map.easeTo({ center: here.ll, zoom: Math.max(map.getZoom(), Math.min(BY[id].minzoom + 2.5, 14)) });
       if (!visible.has(id)) setVisible(id, true);
     }
