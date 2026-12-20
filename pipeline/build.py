@@ -737,7 +737,7 @@ def write_report():
     parts = {lid: sorted(s.split("--", 1)[1] for s in stems if s.startswith(lid + "--")) for lid in present}
     REPORT["present"] = stems
     counts = json.loads((WEB / "build.json").read_text()).get("counts", {}) if (WEB / "build.json").exists() else {}
-    counts.update({k: v.get("features") for k, v in REPORT["layers"].items() if v.get("features")})
+    counts.update({k: v["features"] for k, v in REPORT["layers"].items() if "features" in v})   # 0 too: the app checks rail stations
     (WEB / "build.json").write_text(json.dumps({"built": REPORT["finished"], "layers": present,
                                                 "parts": {k: v for k, v in parts.items() if v},
                                                 "counts": counts}, indent=1))

@@ -335,7 +335,7 @@ function viewLayers(sat, hasContours) {
     paint: { 'line-color': sat ? '#1f2937' : '#fff', 'line-width': z(8, 0.6, 12, 1.6, 16, 3), 'line-dasharray': [3, 3] } });
   lay('lines', 'rail', { id: 'metro', type: 'line', 'source-layer': 'transportation', minzoom: 9, filter: ['==', ['get', 'class'], 'transit'],
     layout: { 'line-cap': 'round' }, paint: { 'line-color': '#7c3aed', 'line-width': z(9, 1, 12, 2.5, 16, 5) } });
-  if (BY.rail) {   // stations: big junctions from zoom 7, other stations from 8-9, halts and metro from 11; the code in brackets
+  if (BY.rail && BUILD.counts?.rail !== 0) {   // stations: big junctions from zoom 7, other stations from 8-9, halts and metro from 11; the code in brackets
     const station = (id, extra) => lay('labels', 'rail', { id, type: 'symbol', source: 's_' + BY.rail.keys[0], 'source-layer': 'rail', ...extra,
       layout: { 'icon-image': ['match', ['get', 'kind'], 'metro', 'bm-metro', 'halt', 'bm-halt', 'bm-train'],
         'icon-size': z(6, 0.75, 12, 1), 'symbol-sort-key': ['get', 'z'], 'text-optional': true,
@@ -345,7 +345,7 @@ function viewLayers(sat, hasContours) {
       paint: { 'text-color': sat ? '#fff' : '#111827', 'text-halo-color': halo, 'text-halo-width': 1.5 } });
     station('station', { maxzoom: 11, layout: {} });                                    // zoomed out: stations take turns, so the map stays readable
     station('station_all', { minzoom: 11, layout: { 'icon-allow-overlap': true } });   // zoomed in: every station's icon, names where they fit
-  } else {   // no rail layer in this build: OpenFreeMap's stations (they start at zoom 12)
+  } else {   // no stations in this build (the rail layer may still have its overview lines): OpenFreeMap's stations, from zoom 12
     const omt = ['all', cls('railway', 'rail'), ['!', ['match', ['get', 'subclass'], ['subway_entrance', 'train_station_entrance', 'tram_stop', 'platform'], true, false]]];
     lay('labels', 'rail', { id: 'station_osm', type: 'symbol', 'source-layer': 'poi', minzoom: 12, filter: ['all', omt, ['has', 'name']],
       layout: { 'icon-image': 'bm-train', 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 11.5, 'text-optional': true,
