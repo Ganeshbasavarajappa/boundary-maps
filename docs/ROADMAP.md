@@ -1,0 +1,24 @@
+# Roadmap
+
+## v1 (this release)
+- [x] All-India districts, taluks/tehsils and ~585k villages from LGD; world countries and provinces from Natural Earth; India outline from the Survey of India
+- [x] Overlays: assembly and Lok Sabha constituencies, PIN code areas, police station limits (7 states), Bengaluru wards
+- [x] Tap / locate → every jurisdiction for that spot (works at any zoom, even for hidden layers)
+- [x] Search that outlines (village, taluk, district, constituency, PIN; "name, district" filter; Survey-of-India alternate spellings)
+- [x] KML / GeoJSON download, share links, saved places, distance/area measure (acres + guntas), report-a-wrong-border link
+- [x] Streets / satellite / borders-only base maps, PWA install
+- [x] CI: build data → cache → GitHub Pages, monthly refresh, build report branch
+
+## Next (each is a GitHub issue)
+1. **Gram panchayat boundaries**: dissolve villages by `gp_code` into a `panchayat` level between taluk and village.
+2. **Block (CD block) boundaries** as an overlay, dissolved from villages by `block_lgd` or from the ramSeraph `blocks` release.
+3. **Karnataka hoblis** from K-GIS (source.coop `ksrsac-gis/hobli/`), shown between taluk and village in Karnataka.
+4. **History mode**: year slider using ramSeraph `historical` district boundaries (1941–2001) and change tables; port the Karnataka 1956–2026 timeline.
+5. **More city wards**: Mumbai, Chennai, Delhi, Hyderabad, Pune, Kolkata, Ahmedabad (datameet `Municipal_Spatial_Data`), plus the new Greater Bengaluru corporations when published.
+6. **Missing villages**: HP, J&K, Sikkim, North-East (ramSeraph `bhuvan_villages` / `Bhuvan_JK_Villages`).
+7. **Local-language names** (Kannada, Hindi, Tamil…) from LGD or Wikidata, shown under the English name and searchable.
+8. **Land-record links per state** (Bhulekh portals), shown in the sheet for that state.
+9. **Offline**: cache the tiles of an area you choose, for field use without signal.
+10. **World level 2+**: geoBoundaries ADM2 (districts/counties) worldwide.
+11. **Accounts and community corrections** (optional backend, e.g. Supabase): sync saved places across devices and review boundary reports.
+12. **Performance**: measure first load on a slow 4G phone and trim what loads first.

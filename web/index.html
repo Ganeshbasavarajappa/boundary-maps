@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="description" content="Open map of India's borders that change as you zoom: state, district, taluk and village, plus constituencies, PIN codes, police station limits and wards. Tap anywhere to see every jurisdiction.">
+<title>Boundary Maps — which village, taluk and district am I in?</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map" role="application" aria-label="Map"></div>
+
+<header id="top">
+  <form id="searchbox" role="search" autocomplete="off">
+    <button type="button" id="menuBtn" class="icon" aria-label="About and help"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+    <input id="q" type="search" placeholder="Search village, taluk, district, PIN…" aria-label="Search places" enterkeyhint="search">
+    <button type="button" id="clearQ" class="icon" aria-label="Clear search" hidden><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </form>
+  <ul id="results" role="listbox" hidden></ul>
+</header>
+
+<nav id="fabs" aria-label="Map tools">
+  <button class="fab" id="layersBtn" aria-label="Layers"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg></button>
+  <button class="fab" id="locateBtn" aria-label="What's at my location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7.5"/></svg></button>
+  <button class="fab" id="measureBtn" aria-label="Measure distance and area"><svg viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg></button>
+  <button class="fab" id="savedBtn" aria-label="Saved places"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg></button>
+</nav>
+
+<div id="hint" aria-live="polite"></div>
+
+<section id="measureBar" hidden>
+  <div><b id="mDist">0 m</b><span id="mArea"></span><small>Tap the map to add points</small></div>
+  <button id="mUndo">Undo</button><button id="mClear">Clear</button><button id="mDone" class="primary">Done</button>
+</section>
+
+<aside id="panel" class="card" hidden>
+  <button class="close icon" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <div id="panelBody"></div>
+</aside>
+
+<section id="sheet" class="card" hidden aria-live="polite">
+  <div class="grip" aria-hidden="true"></div>
+  <button class="close icon" id="sheetClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <div id="sheetBody"></div>
+</section>
+
+<div id="toast" role="status" hidden></div>
+<div id="notice" hidden></div>
+
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
+<script src="mvt.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

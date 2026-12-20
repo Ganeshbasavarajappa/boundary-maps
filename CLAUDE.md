@@ -1,0 +1,53 @@
+# Boundary Maps: notes for Claude Code
+
+## Goal
+A Google-Maps-like web app (installable PWA) for India, and later the world. Administrative borders change with zoom (country → state → district → taluk/tehsil → village), and one tap answers *"which village / panchayat / taluk / district / constituency / PIN / police station / ward is this?"*. User research said that tap-for-every-jurisdiction view is the most wanted feature; protect it.
+
+## Hard rules
+- **Never use Google Maps data** (tiles, API results, scraping). The base map is OpenStreetMap via OpenFreeMap; boundaries come from open datasets listed in `docs/DATA_SOURCES.md`. Add every new source there with its licence, and to the layer's `attribution` in `config/layers.json`.
+- **India's outline must follow the Survey of India.** The `country` layer builds India from SOI state polygons, and other countries are cut so they never overlap it (`cut_out_india`). The app hides the base map's own boundary lines; keep it that way.
+- Boundaries are **indicative**: keep the "not for legal use" notes. Don't republish restricted land-record (survey number) data; link out to Bhoomi / Dishaank instead.
+- **GitHub Pages limits:** keep the whole site under ~1 GB and every file under ~90 MB. Big layers are split into parts (see `parts` on the village layer) and `pipeline/build.py` reports file sizes.
+- No secrets, no personal data, no analytics without asking the owner.
+
+## Layout
+```
+config/layers.json        levels + overlays: id, label, colours, zoom ranges, export/search flags, attribution, parts
+pipeline/build.py         downloads sources and builds web/tiles/*.pmtiles, web/search/*.json, web/shapes/**, web/build.json
+pipeline/serve.py         local server with HTTP Range support (needed for PMTiles)
+pipeline/fetch_fonts.sh   downloads the label font (Noto Sans Regular glyphs, OFL) into web/fonts
+web/index.html, app.js    the app: MapLibre GL 4.7.1 + pmtiles 3.2.1 from unpkg, plain JS, no build step
+web/mvt.js                tiny vector-tile decoder + point-in-polygon for "what's here"
+web/sw.js, manifest.json  PWA
+.github/workflows/build-and-deploy.yml   build data (cached between runs) and deploy to GitHub Pages
+```
+Generated output (`build/`, `web/tiles`, `web/search`, `web/shapes`, `web/build.json`, `web/layers.json`, `web/fonts`, `web/icons/*.png`) is git-ignored and built in CI.
+
+## Commands
+```bash
+pip install -r pipeline/requirements.txt    # and tippecanoe on PATH
+python pipeline/build.py --villages KARNATAKA --police Karnataka    # quick build, ~5 min
+python pipeline/build.py --only ac,pc      # rebuild some layers and keep the rest
+bash pipeline/fetch_fonts.sh               # label fonts (once)
+python pipeline/serve.py                   # http://localhost:8000
+```
+
+## How to check your work
+- **CI result:** every workflow run force-pushes `report.md`, `log-tail.txt`, `sizes.txt` and `RUN.txt` to the **`build-reports`** branch (job `report`). Read them after pushing. That is the quickest way to see what CI did.
+- **Data cache:** builds are cached under `data-<hash of build.py/requirements/layers.json>-<month>-<options>-<run id>`; pushes that only touch the app reuse the newest one. Run the workflow manually with *rebuild* to force fresh data.
+- **App:** test at phone width (~400px): tap → sheet lists every layer; search "kolar" → district outlined; search "560001" → PIN area; deep link `#map=11/12.97/77.59&at=12.97,77.59` opens the sheet; KML download opens in Google Earth.
+- Bump the `?v=` cache key? Not needed: the app appends `build.json`'s `built` timestamp to data URLs.
+
+## Conventions
+- Tile features: MVT id = `fid` (via `--use-attribute-for-id`). `fid` is the official code (LGD code / AC id / PIN) when unique, so shared links survive data refreshes; others get ids ≥ 2,000,000,001. Properties are `name` plus parent names (`taluk`, `district`, `state`, `gp`, `block`…). A `<layer>_label` point layer carries one label per feature.
+- Split layers: file key `village--<part>`; the app's `L.keys` lists them; search rows carry `v` = part.
+- Search shards: `web/search/<first 3 letters/digits>.json`, rows `{n, l, f, p, b|c, v?, d?}` (`d` = canonical name for alternate-spelling rows).
+- Keep `app.js` readable: plain functions, no framework, no bundler.
+
+## Adding a layer (checklist)
+1. Add it to `config/layers.json` (levels if it nests in the hierarchy, overlays otherwise).
+2. Write `build_<id>()` in `pipeline/build.py` returning a GeoDataFrame with `name` + properties; register it in `BUILDERS`.
+3. If it needs extra text in the "what's here" sheet, extend `rowHTML()` in `web/app.js`.
+4. Add the source to `docs/DATA_SOURCES.md`; check the size in the build report.
+
+The task list is in `docs/ROADMAP.md` and GitHub issues.

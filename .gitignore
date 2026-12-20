@@ -1,0 +1,12 @@
+build/
+web/tiles/
+web/search/
+web/shapes/
+web/build.json
+web/layers.json
+__pycache__/
+*.part
+.DS_Store
+web/icons/*.png
+web/fonts/
+*.log
