@@ -521,7 +521,25 @@ function issueURL() {
 /* ------------------------------------------------------------------ misc UI */
 let toastTimer;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2600); }
-function notice(msg) { const n = $('#notice'); n.textContent = msg; n.hidden = false; }
+function notice(msg) { const n = $('#notice'); n.textContent = msg; n.hidden = false; n.title = 'Tap to dismiss'; n.onclick = () => { n.hidden = true; }; }
+
+// a shared link opened in a tab that already shows the app only changes the hash: follow it
+// (the app's own hash updates use history.replaceState, which doesn't fire hashchange)
+function followHash() {
+  const q = hashParams();
+  if (q.at) {
+    const [lat, lng] = q.at.split(',').map(Number);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      const mz = (q.map || '').split('/');
+      if (map && mz.length === 3) map.jumpTo({ zoom: +mz[0], center: [+mz[2], +mz[1]] });
+      showHere({ lng, lat }, { keepView: true });
+    }
+  } else if (q.sel) {
+    const [key, fid] = q.sel.split(':'), id = key.split('--')[0];
+    if (BY[id] && +fid) openFeature(id, +fid, q.n ? { n: q.n } : null, { key });
+  }
+}
+addEventListener('hashchange', followHash);
 
 function bindUI() {
   setupSearch();
