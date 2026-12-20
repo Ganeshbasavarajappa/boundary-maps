@@ -547,7 +547,7 @@ async function nearestPostal(ll, iso2) {
       if (!codes.has(p.props.cc)) continue;
       const d = distKm(ll, p), h = { ...p, d, key: L.keys[0] };
       if (!any || d < any.d) any = h;
-      if ((p.props.q ?? 2) !== 1 && (!best || d < best.d)) best = h;   // q 0 counts as regular until the next data build fixes its flags
+      if ((p.props.q ?? 2) >= 2 && (!best || d < best.d)) best = h;
     }
   };
   await scan(0, 0);

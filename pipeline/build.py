@@ -535,16 +535,14 @@ def build_airport(args):
     return gdf
 
 
-# GeoNames' German rows include large-recipient codes (Großempfänger: one code for a court, company or agency, placed at its
-# address, e.g. 10863 for Berlin's courts). They came from a separate import: their state is written differently
-# ("Land Berlin", "Bavaria") from the regular rows ("Berlin", "Bayern"). Such codes are no answer to "what's the postal
-# code here", so they are flagged, and used only when no regular code is near.
-DE_STATES = {"Baden-Württemberg", "Bayern", "Berlin", "Brandenburg", "Bremen", "Hamburg", "Hessen", "Mecklenburg-Vorpommern",
-             "Niedersachsen", "Nordrhein-Westfalen", "Rheinland-Pfalz", "Saarland", "Sachsen", "Sachsen-Anhalt",
-             "Schleswig-Holstein", "Thüringen"}
+# GeoNames' German rows include large-recipient codes (Großempfänger: one code for a court, company or agency, placed at
+# its address, e.g. 10863 for Berlin's courts). They are no answer to "what's the postal code here", so rows whose name
+# marks an organisation are flagged and used only when no regular code is near. (The state name is no guide: GeoNames
+# writes some states in English and Berlin as "Land Berlin" on regular rows too.)
 ORG_ANY = re.compile(r"\b(?:gmbh|mbh|kgaa|cedex|postfach|postbus|apartado|p\.?\s?o\.?\s?box)\b", re.I)
-ORG_DE = re.compile(r"\b(?:ag|kg|ohg|se|e\.\s?v)\b|gericht\b|finanzamt|bezirksamt|landratsamt|ministerium|senatsverwaltung|agentur"
-                    r"|versicherung|sparkasse|krankenkasse|verlag\b|\baok\b|\bbkk\b", re.I)
+ORG_DE = re.compile(r"\b(?:ag|kg|ohg|se|e\.\s?v)\b|gericht\b|\bamt$|finanzamt|bezirksamt|landratsamt|landesamt|bundesamt|bundesanstalt"
+                    r"|ministerium|senatsverwaltung|stadtverwaltung|kreisverwaltung|agentur|versicherung|sparkasse|krankenkasse"
+                    r"|bank\b|verlag\b|\baok\b|\bbkk\b|deutsche (?:post|telekom)", re.I)
 
 
 def build_postal(args):
@@ -569,7 +567,10 @@ def build_postal(args):
     acc = pd.to_numeric(df["acc"], errors="coerce").fillna(0).astype(int)
     place, a1 = df["place"].str.strip(), df["a1"].str.strip()
     de = df["cc"] == "DE"
-    org = place.str.contains(ORG_ANY) | (de & (~a1.isin(DE_STATES) | place.str.contains(ORG_DE)))
+    org = place.str.contains(ORG_ANY) | (de & place.str.contains(ORG_DE))
+    share = (df["cc"][org].value_counts() / df["cc"].value_counts()).dropna()
+    for cc, f in share[share > 0.5].items():   # a rule that matches most of a country is a wrong rule
+        warn(f"postal: {f:.0%} of {cc} rows flagged as single-organisation codes; check ORG_ANY / ORG_DE")
     q = np.where(org, 0, np.where(acc.isin([1, 2]), 1, 2))
     gdf = gpd.GeoDataFrame({"name": df["code"].str.strip(), "place": place, "region": a1, "cc": df["cc"], "q": q},
                            geometry=gpd.points_from_xy(lon, lat), crs=4326).reset_index(drop=True)
