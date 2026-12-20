@@ -535,6 +535,18 @@ def build_airport(args):
     return gdf
 
 
+# GeoNames' German rows include large-recipient codes (Großempfänger: one code for a court, company or agency, placed at its
+# address, e.g. 10863 for Berlin's courts). They came from a separate import: their state is written differently
+# ("Land Berlin", "Bavaria") from the regular rows ("Berlin", "Bayern"). Such codes are no answer to "what's the postal
+# code here", so they are flagged, and used only when no regular code is near.
+DE_STATES = {"Baden-Württemberg", "Bayern", "Berlin", "Brandenburg", "Bremen", "Hamburg", "Hessen", "Mecklenburg-Vorpommern",
+             "Niedersachsen", "Nordrhein-Westfalen", "Rheinland-Pfalz", "Saarland", "Sachsen", "Sachsen-Anhalt",
+             "Schleswig-Holstein", "Thüringen"}
+ORG_ANY = re.compile(r"\b(?:gmbh|mbh|kgaa|cedex|postfach|postbus|apartado|p\.?\s?o\.?\s?box)\b", re.I)
+ORG_DE = re.compile(r"\b(?:ag|kg|ohg|se|e\.\s?v)\b|gericht\b|finanzamt|bezirksamt|landratsamt|ministerium|senatsverwaltung|agentur"
+                    r"|versicherung|sparkasse|krankenkasse|verlag\b|\baok\b|\bbkk\b", re.I)
+
+
 def build_postal(args):
     """Postal codes outside India (GeoNames, CC BY 4.0): points, used for "nearest postal code" when you tap.
     For Canada, the Netherlands and the UK only the first part of the code is in this file. India has PIN code areas."""
@@ -551,13 +563,23 @@ def build_postal(args):
     inside = pd.Series(False, index=df.index)
     inside[near] = shapely.contains_xy(ind, lon[near].values, lat[near].values)
     df, lat, lon = df[~inside], lat[~inside], lon[~inside]
-    # acc (GeoNames): 1 = position estimated from neighbouring codes (e.g. a code for one court or company), 4 = matched
-    # to a place, 6 = centre of the area. The app prefers 4 and 6 when it picks the nearest code.
+    # q: how good an answer to "the postal code here" a row is. 2 = a regular code; 1 = position estimated by GeoNames
+    # (accuracy 1 or 2: averaged from neighbouring codes); 0 = a code for one organisation or a PO box. The app takes
+    # the nearest q 2 code, and a lower one only if no q 2 code is within 30 km.
     acc = pd.to_numeric(df["acc"], errors="coerce").fillna(0).astype(int)
-    gdf = gpd.GeoDataFrame({"name": df["code"].str.strip(), "place": df["place"].str.strip(), "region": df["a1"].str.strip(), "cc": df["cc"],
-                            "acc": acc}, geometry=gpd.points_from_xy(lon, lat), crs=4326).reset_index(drop=True)
-    REPORT.setdefault("notes", {})["postal codes"] = {"points": len(gdf), "countries": int(gdf["cc"].nunique()),
-                                                      "accuracy": {int(k): int(v) for k, v in acc.value_counts().sort_index().items()}}
+    place, a1 = df["place"].str.strip(), df["a1"].str.strip()
+    de = df["cc"] == "DE"
+    org = place.str.contains(ORG_ANY) | (de & (~a1.isin(DE_STATES) | place.str.contains(ORG_DE)))
+    q = np.where(org, 0, np.where(acc.isin([1, 2]), 1, 2))
+    gdf = gpd.GeoDataFrame({"name": df["code"].str.strip(), "place": place, "region": a1, "cc": df["cc"], "q": q},
+                           geometry=gpd.points_from_xy(lon, lat), crs=4326).reset_index(drop=True)
+    REPORT.setdefault("notes", {})["postal codes"] = {
+        "points": len(gdf), "countries": int(gdf["cc"].nunique()),
+        "accuracy": {int(k): int(v) for k, v in acc.value_counts().sort_index().items()},
+        "regular / estimated / organisation": [int((q == 2).sum()), int((q == 1).sum()), int((q == 0).sum())],
+        "organisation rows by country": df["cc"][org].value_counts().head(8).to_dict(),
+        "DE state names: regular rows": a1[de & ~org].value_counts().to_dict(),
+        "DE state names: organisation rows": a1[de & org].value_counts().head(12).to_dict()}
     return gdf
 
 

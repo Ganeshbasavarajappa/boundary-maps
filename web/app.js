@@ -539,15 +539,15 @@ async function nearestPostal(ll, iso2) {
   if (!L || !iso2 || iso2 === 'IN') return null;   // India has PIN code areas
   const codes = new Set([iso2, ...(POSTAL_ALSO[iso2] || [])]), MAX = 30;
   const z = L.tiles[1], t = MVT.tileAt(ll.lng, ll.lat, z), w = 40075 * Math.cos(ll.lat * Math.PI / 180) / 2 ** z;   // tile width, km
-  // GeoNames' accuracy: 1 = position estimated from neighbouring codes (often a code for one court or company),
-  // 4 = matched to a place, 6 = centre of the area. Prefer well-placed codes; use estimated ones only if nothing else is near.
+  // q (set by the build): 2 = a regular code; 1 = position estimated by GeoNames; 0 = a code for one organisation
+  // (a court, a company) or a PO box. Take the nearest regular code; the others only if no regular code is near.
   let best = null, any = null;
   const scan = async (dx, dy) => {
     for (const p of await tilePoints(L, z, t.x + dx, t.y + dy)) {
       if (!codes.has(p.props.cc)) continue;
-      const d = distKm(ll, p), h = { ...p, d, key: L.keys[0] }, acc = Number(p.props.acc) || 0;
+      const d = distKm(ll, p), h = { ...p, d, key: L.keys[0] };
       if (!any || d < any.d) any = h;
-      if ((acc === 0 || acc >= 4) && (!best || d < best.d)) best = h;
+      if ((p.props.q ?? 2) >= 2 && (!best || d < best.d)) best = h;
     }
   };
   await scan(0, 0);
