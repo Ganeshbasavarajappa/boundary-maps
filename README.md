@@ -16,6 +16,10 @@
 - **Airports worldwide** (Map views → Airports): international and domestic airports with IATA/ICAO codes and runways. Tap one for its codes, website and Wikipedia; search "BLR".
 - **Every road** OpenStreetMap has (Map views → Roads), down to tracks and footpaths. A missing road can be added to OpenStreetMap from the sheet ("Add a missing road or place").
 - **Postal codes outside India**: the sheet shows the nearest postal code (GeoNames).
+- **Road warnings, worldwide.** Roads and bridges under construction, fords and roads closed to the public are drawn in the Roads view, and the sheet warns when you tap near one (OpenStreetMap data).
+- **Parks and protected areas** (Map views → Parks, reserves and forests): national parks, nature reserves, wildlife sanctuaries and reserve forests worldwide. The sheet says when a spot is inside one, and in Karnataka links to the official trek bookings (Aranya Vihaara).
+- **Location codes.** Every spot's Plus Code (works anywhere), UTM and MGRS grid references (used by search and rescue) and, in India, its DIGIPIN. Tap one to copy it. Search accepts any of them, or coordinates such as `12.9716, 77.5946`.
+- **SOS.** Finds you by GPS and shows the emergency numbers for the country you are in (from Google's libphonenumber data), with a message giving your coordinates, Plus Code, place and police station limits, ready to send by SMS or WhatsApp.
 - **Height on tap.** The sheet shows the height above sea level for any spot on land, and the approximate sea depth offshore.
 - **Report a wrong border** in one tap. It opens a pre-filled GitHub issue.
 - Works as an installable app (PWA). India's outline follows the Survey of India.

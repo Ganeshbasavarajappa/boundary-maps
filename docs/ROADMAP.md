@@ -20,6 +20,16 @@
 - [x] Roads view shows every OpenStreetMap road class; "Add a missing road or place" opens an OpenStreetMap note
 - [x] Postal codes outside India: nearest code from GeoNames (#14 continues for real postcode areas)
 
+## v1.3 (December 2026): for travellers and explorers everywhere
+- [x] Road warnings worldwide: roads and bridges under construction, fords, closed roads (#20)
+- [x] Location codes: Plus Code, UTM/MGRS, DIGIPIN, degrees; search by any of them (#21)
+- [x] SOS: GPS fix, the local emergency numbers (240 countries), a message to send (#22)
+- [x] Parks, reserves and forests view; the sheet says when a spot is inside one (#23)
+- [ ] Trek planner: distance, climb, elevation profile, places along a route (#24)
+- [ ] Save an area for offline use (#25)
+- [ ] Spelling-tolerant search (#26)
+- [ ] Boundary history slider (#27)
+
 ## Next (each is a GitHub issue)
 1. **Gram panchayat boundaries**: dissolve villages by `gp_code` into a `panchayat` level between taluk and village.
 2. **Block (CD block) boundaries** as an overlay, dissolved from villages by `block_lgd` or from the ramSeraph `blocks` release.

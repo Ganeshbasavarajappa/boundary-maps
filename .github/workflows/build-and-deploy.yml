@@ -133,6 +133,7 @@ jobs:
           cp config/layers.json web/layers.json
           test -f web/build.json || { echo "::error::No map data was built"; exit 1; }
           bash pipeline/fetch_fonts.sh
+          python3 pipeline/emergency_numbers.py web/emergency.json || echo "::warning::Emergency numbers not updated (SOS falls back to 112)"
           sudo apt-get install -y -q librsvg2-bin >/dev/null || { sudo apt-get update -q >/dev/null && sudo apt-get install -y -q librsvg2-bin >/dev/null; }
           for s in 192 512; do rsvg-convert -w $s -h $s web/icons/icon.svg -o web/icons/icon-$s.png; done
 

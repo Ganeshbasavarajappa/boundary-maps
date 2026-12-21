@@ -14,3 +14,4 @@ tests/fixtures/
 tests/out/
 tests/node_modules/
 tests/package*.json
+web/emergency.json

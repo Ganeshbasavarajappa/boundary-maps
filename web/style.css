@@ -82,3 +82,30 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .maplibregl-ctrl-bottom-right .maplibregl-ctrl-group:not(:has(.maplibregl-ctrl-geolocate)){margin-bottom:6px}
 body:has(.maplibregl-ctrl-attrib.maplibregl-compact-show) #hint{bottom:calc(62px + env(safe-area-inset-bottom))}
 .row .v small.links a{color:var(--accent,#2563eb);text-decoration:underline}
+
+/* SOS, road warnings, location codes */
+.fab.sos{background:#dc2626;color:#fff;font-weight:800;font-size:12.5px;letter-spacing:.04em}
+.warn{background:#fef3c7;color:#78350f;border-radius:12px;padding:9px 12px;margin-top:10px;font-size:13.5px}
+.warn b{color:#92400e}
+.warn .dist{color:#92400e;font-size:12.5px}
+.warn small{display:block;font-size:12.5px;margin-top:2px}
+@media (prefers-color-scheme:dark){.warn{background:#422006;color:#fde68a}.warn b,.warn .dist{color:#fcd34d}}
+.codes{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.codes details{width:100%}
+.codes summary{color:var(--accent);font-size:12.5px;cursor:pointer;padding:6px 0;min-height:32px}
+.codes .note{width:100%;margin-top:2px}
+.code{border:1px solid var(--line);background:transparent;border-radius:10px;padding:5px 10px;font-size:12.5px;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;align-items:flex-start;min-height:40px;text-align:left}
+.code span{color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.04em}
+.sos-calls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+.call{display:inline-flex;align-items:center;gap:6px;border-radius:22px;padding:9px 16px;min-height:44px;font-weight:700;text-decoration:none;border:1px solid #fecaca;color:#b91c1c;background:#fff1f2}
+.call.main{background:#dc2626;border-color:#dc2626;color:#fff;font-size:17px;padding:11px 22px}
+.call svg{width:19px;height:19px}
+.sh-h{font-size:14px;margin:14px 0 0}
+.sh-h span{color:var(--muted);font-weight:400;font-size:12.5px}
+.msg{white-space:pre-wrap;word-break:break-word;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--soft);border-radius:12px;padding:10px 12px;margin:8px 0 0}
+#notice{right:66px}   /* never over the buttons on the right: SOS must stay tappable */
+.call span{display:flex;flex-direction:column;line-height:1.15}
+.call small{font-weight:500;font-size:10.5px;opacity:.85}
+/* the button column on the right (SOS first) is never covered by a panel or the measuring bar */
+#panel{right:66px;width:min(360px,calc(100vw - 76px))}
+#measureBar{right:66px}

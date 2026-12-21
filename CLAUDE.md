@@ -17,7 +17,9 @@ pipeline/build.py         downloads sources and builds web/tiles/*.pmtiles, web/
 pipeline/serve.py         local server with HTTP Range support (needed for PMTiles)
 pipeline/fetch_fonts.sh   downloads the label font (Noto Sans Regular glyphs, OFL) into web/fonts
 web/index.html, app.js    the app: MapLibre GL 4.7.1 + pmtiles 3.2.1 from unpkg, plain JS, no build step
-web/mvt.js                tiny vector-tile decoder + point-in-polygon for "what's here"
+web/mvt.js                tiny vector-tile decoder + point-in-polygon for "what's here" (lines() for distance to roads)
+web/geocodes.js           location codes (window.GEO): DMS, Plus Codes, UTM/MGRS, DIGIPIN, and parsing them from search
+pipeline/emergency_numbers.py   web/emergency.json from Google libphonenumber, run at deploy time (Prepare site step)
 web/sw.js, manifest.json  PWA
 tests/                    offline browser tests (Playwright) and synthetic sample data
 .github/workflows/build-and-deploy.yml   build data (cached between runs) and deploy to GitHub Pages
@@ -37,6 +39,7 @@ python pipeline/serve.py                   # http://localhost:8000
 - **CI result:** every workflow run force-pushes `report.md`, `log-tail.txt`, `sizes.txt` and `RUN.txt` to the **`build-reports`** branch (job `report`). Read them after pushing. That is the quickest way to see what CI did.
 - **Data cache:** builds are cached under `data-<hash of build.py/requirements/layers.json>-<month>-<options>-<run id>`; pushes that only touch the app reuse the newest one. Run the workflow manually with *rebuild* to force fresh data.
 - **App:** test at phone width (~400px): tap → sheet lists every layer and the height; search "kolar" → district outlined; search "560001" → PIN area; deep link `#map=11/12.97/77.59&at=12.97,77.59` opens the sheet; `&at=9.95,76.10` → "Territorial sea of India" with sea depth; Layers → Map views → roads/rail/water/terrain/3D; KML download opens in Google Earth.
+- **Location codes:** `python tests/test_geocodes.py` checks `web/geocodes.js` against openlocationcode, utm and mgrs on ~4,000 points, plus India Post's Dak Bhawan DIGIPIN example.
 - **Browser tests:** `python tests/test_app.py` (setup at the top of the file; `tests/make_places_sample.py` stands in for Overture stations and GeoNames postal codes). It replaces OpenFreeMap, Mapterhorn, AWS and unpkg with synthetic data, so it runs without network access; `tests/make_sea_sample.py` lets `build.py --only sea` run offline too.
 - Bump the `?v=` cache key? Not needed: the app appends `build.json`'s `built` timestamp to data URLs.
 
@@ -52,6 +55,10 @@ python pipeline/serve.py                   # http://localhost:8000
 - **Places** (`places` in layers.json: `rail`, `airport`) are point layers drawn by a map view (`view`), searchable, tappable (`poiAt()` → `showHere(ll, {poi})`, link param `poi=<layer>:<fid>`), never part of the boundary lookup. `geom: "point"` layers get no `<layer>_label` layer. Per-feature zoom: columns `_minzoom` / `_maxzoom` become tippecanoe's per-feature zoom range (any `_` column is never written as a property).
 - `lookup: "nearest"` (postal): not a polygon test; `nearestPostal()` reads the point tile (and a neighbour only when its edge is nearer than the best code so far) and keeps the nearest point in the tapped country (`iso2` on the country layer). It takes the nearest regular code (`q` 2) and falls back to estimated positions (`q` 1) or codes for one organisation / PO boxes (`q` 0, e.g. German Großempfänger) only when no regular code is within 30 km.
 - Station and airport icons are drawn on a canvas at runtime (`ICON_DRAW`, added on `styleimagemissing`), so there is no sprite file.
+- Road warnings and protected areas: `surroundings(ll, zoom)` reads the OpenFreeMap zoom-14 tile under a tap (and a neighbour near an edge) with `MVT.lines` / `MVT.hits`: `hazardOf()` picks `*_construction`, `brunnel=ford`, `access=no`; the `park` layer gives protected areas. Works without WebGL. The Roads view draws the same hazards; the `nature` view draws `park`.
+- Location codes come from `GEO.codes()`; MGRS is truncated, not rounded (the square that contains the point). Search tries `codeSearch()` (coordinates, Plus Codes, MGRS, DIGIPIN) before the name shards; such results have `l: '_spot'`.
+- SOS (`helpSheet()`): must work while the app loads, offline and on slow networks. `bindEarly()` wires it before any await; the call buttons show at once (last country looked up, stored as `country`, else 112), then the GPS fix (no deadline before the first fix: the permission prompt may take a while) and the place (`lookup`/`surroundings`, 6 s timeouts) fill in. Numbers and labels come from `web/emergency.json` (112 first unless the country's own number differs). Plain characters in the SMS text. SOS is the first button on the right; panels and bars stay left of that column.
+- DIGIPIN is shown only in India (`isIndia(hits)`): India Post's grid box also covers neighbouring countries.
 - Heights: `heightAt()` decodes one terrarium tile with a 2D canvas (works without WebGL): Mapterhorn z12 on land, AWS terrain tiles z7 at sea.
 
 ## Adding a layer (checklist)

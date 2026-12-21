@@ -25,6 +25,7 @@ const VIEWS = [
   { id: 'rail', label: 'Railways and stations' },
   { id: 'air', label: 'Airports' },
   { id: 'water', label: 'Rivers, lakes and tanks' },
+  { id: 'nature', label: 'Parks, reserves and forests' },
   { id: 'terrain', label: 'Terrain and contour lines' },
   { id: '3d', label: '3D: tilt and turn the map' },
 ];
@@ -38,6 +39,9 @@ const ICON = {
   doc: '<svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg>',
   flag: '<svg viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>',
   down: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
+  phone: '<svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>',
+  msg: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>',
 };
 
 const $ = s => document.querySelector(s);
@@ -63,6 +67,7 @@ let tapTimer = null;           // a single tap waits briefly so a double-tap can
 
 /* ------------------------------------------------------------------ start */
 async function init() {
+  bindEarly();   // SOS and the sheet work even while (or if) the rest of the app can't load
   try {
     CFG = await getJSON('layers.json');
     BUILD = await getJSON('build.json');
@@ -106,7 +111,7 @@ async function init() {
   map.addControl(new maplibregl.ScaleControl({ maxWidth: 90 }), 'bottom-left');
   geo = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: false, fitBoundsOptions: { maxZoom: 14 } });
   map.addControl(geo, 'bottom-right');
-  geo.on('geolocate', p => showHere({ lng: p.coords.longitude, lat: p.coords.latitude }));
+  geo.on('geolocate', p => showHere({ lng: p.coords.longitude, lat: p.coords.latitude }, { mine: true }));
   geo.on('error', () => toast('Couldn’t get your location. Check that location access is allowed.'));
   map.on('zoom', hint); map.on('idle', hint);
   map.on('click', e => {
@@ -289,6 +294,18 @@ function viewLayers(sat, hasContours) {
     layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 11.5, 'text-max-width': 7 },
     paint: { 'text-color': sat ? '#bfdbfe' : '#1e3a8a', 'text-halo-color': halo, 'text-halo-width': 1.4 } });
 
+  // parks and protected areas: national parks, nature reserves, wildlife sanctuaries, reserve forests (OpenStreetMap)
+  const poly = ['match', ['geometry-type'], ['Polygon', 'MultiPolygon'], true, false];
+  lay('low', 'nature', { id: 'park', type: 'fill', 'source-layer': 'park', filter: poly,
+    paint: { 'fill-color': '#16a34a', 'fill-opacity': sat ? 0.2 : 0.14 } });
+  lay('low', 'nature', { id: 'park_edge', type: 'line', 'source-layer': 'park', filter: poly,
+    paint: { 'line-color': sat ? '#86efac' : '#15803d', 'line-width': z(4, 0.6, 10, 1.5, 14, 2.6), 'line-dasharray': [3, 1.5] } });
+  lay('labels', 'nature', { id: 'park_name', type: 'symbol', 'source-layer': 'park', minzoom: 6,
+    filter: ['match', ['geometry-type'], ['Point', 'MultiPoint'], true, false],
+    layout: { 'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']], 'text-font': FONT, 'text-size': 11.5, 'text-max-width': 8,
+      'symbol-sort-key': ['coalesce', ['get', 'rank'], 99] },
+    paint: { 'text-color': sat ? '#dcfce7' : '#166534', 'text-halo-color': halo, 'text-halo-width': 1.5 } });
+
   // roads: expressways and national / state highways with their numbers (OpenStreetMap ref, e.g. NH48, SH17)
   const major = cls('motorway', 'trunk', 'primary', 'secondary');
   const color = ['match', ['get', 'class'], 'motorway', '#b91c1c', 'trunk', '#ea580c', 'primary', '#f59e0b', 'secondary', '#facc15', '#fde68a'];
@@ -311,6 +328,22 @@ function viewLayers(sat, hasContours) {
   lay('lines', 'roads', { id: 'road', type: 'line', 'source-layer': 'transportation', minzoom: 5, filter: ['all', major, notTunnel],
     layout: { 'line-join': 'round', 'line-cap': 'round' },
     paint: { 'line-color': color, 'line-width': z(5, wid(1.4, 1.2, 0.8, 0.5), 10, wid(4, 3.4, 2.6, 2), 15, wid(11, 9.5, 8, 6.5)) } });
+  // warnings, worldwide from OpenStreetMap: roads and bridges under construction, fords, roads closed to the public
+  const building = ['in', '_construction', ['to-string', ['get', 'class']]], ford = ['==', ['get', 'brunnel'], 'ford'];
+  lay('lines', 'roads', { id: 'road_build_case', type: 'line', 'source-layer': 'transportation', minzoom: 9, filter: building,
+    paint: { 'line-color': sat ? 'rgba(15,23,42,.7)' : '#fff', 'line-width': z(9, 3.5, 14, 8, 17, 16) } });
+  lay('lines', 'roads', { id: 'road_build', type: 'line', 'source-layer': 'transportation', minzoom: 9, filter: building,
+    paint: { 'line-color': '#dc2626', 'line-width': z(9, 2, 14, 5, 17, 11), 'line-dasharray': [1.2, 0.8] } });
+  lay('lines', 'roads', { id: 'ford', type: 'line', 'source-layer': 'transportation', minzoom: 11, filter: ford,
+    paint: { 'line-color': '#0284c7', 'line-width': z(11, 3, 16, 10), 'line-dasharray': [0.7, 0.5] } });
+  lay('lines', 'roads', { id: 'road_closed', type: 'line', 'source-layer': 'transportation', minzoom: 13,
+    filter: ['all', ['any', ['==', ['get', 'access'], 'no'], ['==', ['get', 'access'], false]], cls('motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor')],
+    layout: { 'line-cap': 'round' },
+    paint: { 'line-color': '#b91c1c', 'line-width': z(13, 1.4, 17, 3.2), 'line-dasharray': [0, 2.4] } });
+  lay('labels', 'roads', { id: 'hazard_label', type: 'symbol', 'source-layer': 'transportation', minzoom: 13, filter: ['any', building, ford],
+    layout: { 'symbol-placement': 'line-center', 'text-font': FONT, 'text-size': 11, 'text-max-angle': 40,
+      'text-field': ['case', ford, 'Ford', ['==', ['get', 'brunnel'], 'bridge'], 'Bridge under construction', 'Under construction'] },
+    paint: { 'text-color': ['case', ford, '#075985', '#991b1b'], 'text-halo-color': halo, 'text-halo-width': 1.6 } });
   lay('labels', 'roads', { id: 'road_ref', type: 'symbol', 'source-layer': 'transportation_name', minzoom: 6,
     filter: ['all', ['has', 'ref'], ['<=', ['length', ['to-string', ['get', 'ref']]], 9], major],
     layout: { 'symbol-placement': 'line', 'symbol-spacing': 380, 'text-field': ['get', 'ref'], 'text-font': FONT, 'text-size': 10.5,
@@ -561,6 +594,92 @@ async function nearestPostal(ll, iso2) {
   return pick && pick.d < MAX ? pick : null;
 }
 
+/* ------------------------------------------------------------------ road warnings and protected areas at a point */
+// Read from the OpenStreetMap tile under the spot (OpenFreeMap, zoom 14), so they work with any map view and without WebGL.
+let omtTiles = null;   // Promise<tile URL template>
+function omtURL(z, x, y) {
+  omtTiles ||= getJSON(OMT.url).then(j => j.tiles[0]).catch(e => { omtTiles = null; throw e; });
+  return omtTiles.then(t => t.replace('{z}', z).replace('{x}', x).replace('{y}', y));
+}
+async function omtTile(z, x, y) {
+  const r = await fetch(await omtURL(z, x, y));
+  if (!r.ok) return null;
+  let b = new Uint8Array(await r.arrayBuffer());
+  if (b[0] === 0x1f && b[1] === 0x8b) b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return b;
+}
+const HAZARDS = {   // most serious first
+  bridge: ['Bridge under construction', 'OpenStreetMap marks a bridge here as unfinished. It may end suddenly: don’t cross it, even if a route tells you to.'],
+  build: ['Road under construction', 'OpenStreetMap marks a road here as unfinished. It may be closed or end suddenly: follow the signs on the ground.'],
+  ford: ['Ford: the road crosses water', 'Don’t drive or walk through flowing or flood water. It can be deeper and faster than it looks.'],
+  closed: ['Road closed to the public', 'OpenStreetMap marks a public road here as closed or private.'],
+};
+const PUBLIC_ROADS = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor'];
+function hazardOf(p) {
+  if (String(p.class || '').endsWith('_construction')) return p.brunnel === 'bridge' ? 'bridge' : 'build';
+  if (p.brunnel === 'ford') return 'ford';
+  // OpenMapTiles also gives private driveways and gated estates access=no: only public roads count
+  return (p.access === 'no' || p.access === false) && PUBLIC_ROADS.includes(p.class) ? 'closed' : null;
+}
+const PARK_WORDS = { national_park: 'National park', nature_reserve: 'Nature reserve', protected_area: 'Protected area' };
+const parkKind = c => PARK_WORDS[c] || (c ? c.charAt(0).toUpperCase() + c.slice(1).replace(/_/g, ' ') : 'Protected area');
+async function surroundings(ll, zoom = 16) {
+  const t = MVT.tileAt(ll.lng, ll.lat, 14), home = await omtTile(14, t.x, t.y);
+  if (!home || !home.length) return { hazards: [], parks: [] };
+  const tileM = 40075016.686 * Math.cos(ll.lat * Math.PI / 180) / 2 ** 14;   // tile width, metres
+  // "here" is about a fingertip at the zoom the map was tapped at: 30 to 300 m
+  const reach = Math.min(300, Math.max(30, 18 * tileM / 512 * 2 ** (14 - zoom)));
+  const near = {};
+  const scan = (buf, dx, dy) => {
+    for (const f of MVT.lines(buf, 'transportation', { ...t, fx: t.fx - dx, fy: t.fy - dy }, p => hazardOf(p))) {
+      const k = hazardOf(f.props), m = f.d / f.extent * tileM;
+      if (m <= reach && !(near[k] <= m)) near[k] = m;
+    }
+  };
+  scan(home, 0, 0);
+  const r = reach / tileM;   // a road just across the tile edge: read that tile too
+  const sx = t.fx < r ? -1 : t.fx > 1 - r ? 1 : 0, sy = t.fy < r ? -1 : t.fy > 1 - r ? 1 : 0;
+  const nb = [...new Set([[sx, 0], [0, sy], [sx, sy]].filter(([dx, dy]) => dx || dy).map(d => d.join()))].map(k => k.split(',').map(Number));
+  const bufs = await Promise.all(nb.map(([dx, dy]) => omtTile(14, t.x + dx, t.y + dy).catch(() => null)));
+  bufs.forEach((buf, i) => { if (buf && buf.length) scan(buf, ...nb[i]); });
+  const seen = new Set(), parks = [];
+  for (const h of MVT.hits(home, 'park', t)) {
+    const name = h.props.name_en || h.props.name || h.props['name:latin'] || '', cls = String(h.props.class || '');
+    if (!seen.has(name + '|' + cls)) { seen.add(name + '|' + cls); parks.push({ name, cls }); }
+  }
+  return { hazards: Object.keys(HAZARDS).filter(k => k in near).map(k => ({ kind: k, m: near[k] })), parks };
+}
+function warnHTML() {
+  return (here?.env?.hazards || []).map(({ kind, m }) => `<div class="warn" role="note"><b>⚠ ${esc(HAZARDS[kind][0])}</b>
+    <span class="dist">${m < 15 ? 'here' : `about ${Math.round(m / 5) * 5} m away`}</span><small>${esc(HAZARDS[kind][1])}</small></div>`).join('');
+}
+function parkHTML() {
+  const inKA = /karnataka/i.test(here?.hits.state?.props.name || '');
+  return (here?.env?.parks || []).map(p => `<div class="row"><span class="k"><i style="background:#16a34a"></i>Protected area</span>
+    <span class="v plain">${esc(p.name || parkKind(p.cls))}<small>${esc(parkKind(p.cls))} · entry may need a permit: check with the park or forest authority before you go</small>
+    ${inKA ? '<small class="links"><a href="https://aranyavihaara.karnataka.gov.in/" target="_blank" rel="noopener">Trek bookings: Aranya Vihaara (Karnataka Forest Department)</a></small>' : ''}</span></div>`).join('');
+}
+
+/* ------------------------------------------------------------------ location codes */
+function codesHTML(ll, india) {
+  if (!window.GEO) return `<div class="coords">${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)}</div>`;
+  const c = GEO.codes(ll.lat, ll.lng);
+  if (!india) c.digipin = null;   // India Post's grid also covers neighbouring countries: show it only in India
+  const b = (label, v) => (v ? `<button class="code" data-copy="${esc(v)}" aria-label="Copy ${esc(label)} ${esc(v)}"><span>${esc(label)}</span>${esc(v)}</button>` : '');
+  return `<div class="codes">${b('Lat, long', c.dec)}${b('Plus Code', c.plus)}${b('DIGIPIN', c.digipin)}
+    <details><summary>More formats: degrees, UTM, MGRS</summary><div class="codes">${b('Degrees', c.dms)}${b('UTM', c.utm)}${b('MGRS', c.mgrs)}</div></details>
+    <small class="note">Tap a code to copy it. They work offline, and the Plus Code works anywhere in the world.</small></div>`;
+}
+async function copyText(text, what = 'Copied') {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    document.body.append(ta); ta.select();
+    try { document.execCommand('copy'); } finally { ta.remove(); }
+  }
+  toast(`${what}: ${text.length > 40 ? text.slice(0, 40) + '…' : text}`);
+}
+
 /* ------------------------------------------------------------------ height and sea depth at a point */
 // Safari's private browsing (and some privacy settings) add noise to pixels read back from a canvas; one unit of
 // noise in the red channel would be 256 m. Test once with known colours; if they come back changed, read the
@@ -682,12 +801,17 @@ async function showHere(ll, opts = {}) {
   ll = { lng: ((ll.lng + 540) % 360) - 180, lat: ll.lat };
   $('#results').hidden = true; closePanel();
   openSheet('<div class="loading">Looking up this spot…</div>');
+  // road warnings and protected areas (OpenStreetMap tile under the spot), read alongside the borders
+  const envP = surroundings(ll, map ? map.getZoom() : 16).catch(e => { console.warn('surroundings', e); return null; });
   const hits = await lookup(ll.lng, ll.lat);
   const post = await nearestPostal(ll, hits.country?.props.iso2).catch(() => null);
   if (post) hits.postal = { id: post.id, key: post.key, lng: post.lng, lat: post.lat, props: { ...post.props, km: post.d } };
+  if (opts.mine && hits.country) store.set('country', { iso2: hits.country.props.iso2, name: hits.country.props.name });   // for SOS
   if (my !== sheetSeq) return;
   const top = LEVELS.find(id => hits[id]);
-  here = { ll, hits, land: !!top, elev: undefined, poi: opts.poi || null,
+  const early = await within(envP, 300);   // usually ready by now: then a warning can lead the sheet without moving anything later
+  if (my !== sheetSeq) return;
+  here = { ll, hits, land: !!top, elev: undefined, poi: opts.poi || null, env: early || undefined, warnTop: !!early,
     title: opts.poi?.props.name || (top ? hits[top].props.name : hits.sea ? hits.sea.props.name : 'Unmapped area') };
   const z = map ? map.getZoom() : 99;
   const pick = LEVELS.find(id => hits[id] && visible.has(id) && z >= BY[id].minzoom - 0.5) || top || (hits.sea ? 'sea' : null);
@@ -695,6 +819,13 @@ async function showHere(ll, opts = {}) {
   if (!opts.keepView && map && map.getZoom() < 4) map.easeTo({ center: ll, zoom: 6 });
   renderHere();
   setHash({ at: `${ll.lat.toFixed(5)},${ll.lng.toFixed(5)}`, sel: null, n: null, poi: opts.poi ? `${opts.poi.layer}:${opts.poi.fid}` : null });
+  if (!early) envP.then(v => {   // arrived late: added below the rows, so nothing the user may be tapping moves
+    if (my !== sheetSeq || !v) return;
+    here.env = v;
+    const w = $('#warnBox'), pr = $('#parkRow');
+    if (w) w.innerHTML = warnHTML();
+    if (pr) pr.innerHTML = parkHTML();
+  });
   const e = await heightAt(ll.lng, ll.lat, !!top).catch(() => null);   // land: Mapterhorn; sea: ocean depth grid
   if (my !== sheetSeq) return;
   here.elev = e;
@@ -744,7 +875,9 @@ function renderHere() {
   openSheet(`
     <h2 class="sh-title">${esc(here.title)}</h2>
     <div class="sh-sub">${esc(sub)}</div>
-    <div class="rows">${here.poi ? poiHTML(here.poi) : ''}${shownRows(here).map(id => rowHTML(id, hits[id])).join('')}<div id="elevRow">${elevHTML()}</div></div>
+    ${here.warnTop ? warnHTML() : ''}
+    <div class="rows">${here.poi ? poiHTML(here.poi) : ''}${shownRows(here).map(id => rowHTML(id, hits[id])).join('')}<div id="elevRow">${elevHTML()}</div><div id="parkRow">${parkHTML()}</div></div>
+    <div id="warnBox">${here.warnTop ? '' : warnHTML()}</div>
     <div class="actions">
       <button data-act="share">${ICON.share}Share</button>
       <button data-act="save" aria-pressed="${saved}">${ICON.star}${saved ? 'Saved' : 'Save'}</button>
@@ -753,7 +886,7 @@ function renderHere() {
       <a href="${esc(issueURL())}" target="_blank" rel="noopener">${ICON.flag}Report a wrong border</a>
       <a href="https://www.openstreetmap.org/note/new#map=18/${ll.lat.toFixed(5)}/${ll.lng.toFixed(5)}" target="_blank" rel="noopener">${ICON.pin}Add a missing road or place</a>
     </div>
-    <div class="coords">${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)}</div>
+    ${codesHTML(ll, isIndia(hits))}
     ${inKA ? '<div class="note">Survey numbers and plot borders: use the Dishaank app (KSRSAC, Government of Karnataka).</div>' : ''}
     <div class="note">Tap a name to outline it. Borders are indicative, not for legal use.</div>`);
 }
@@ -830,7 +963,22 @@ function shard(key) {
   if (!shards.has(key)) shards.set(key, getJSON(`search/${encodeURIComponent(key)}.json?v=${V}`).catch(() => { shards.delete(key); return []; }));
   return shards.get(key);
 }
+// coordinates, Plus Codes (short ones near the map, or followed by a place: "XH9C+7R Bengaluru"), MGRS and DIGIPIN
+async function codeSearch(text) {
+  if (!window.GEO) return null;
+  const t = (text || '').trim(), g = GEO.parse(t, viewCenter());
+  if (g) return g;
+  const m = t.match(/^([23456789CFGHJMPQRVWX]{4,6}\+[23456789CFGHJMPQRVWX]{2,7})[\s,]+(\S.{2,})$/i);
+  if (!m) return null;
+  const r = (await search(m[2]))?.find(x => !x.spot);
+  const c = r && (r.c || (r.b && [(r.b[0] + r.b[2]) / 2, (r.b[1] + r.b[3]) / 2]));
+  const p = c && GEO.parse(m[1], { lng: c[0], lat: c[1] });
+  return p ? { ...p, code: `${m[1].toUpperCase()} ${r.d || r.n}` } : null;
+}
+const SPOT = { color: '#334155', label: 'Location' };
 async function search(text) {
+  const spot = await codeSearch(text);
+  if (spot) return [{ spot, l: '_spot', n: spot.code, p: `${spot.kind} · ${spot.lat.toFixed(5)}, ${spot.lng.toFixed(5)}` }];
   const [first, ...rest] = text.split(',');
   const nq = norm(first), filters = rest.map(norm).filter(Boolean);
   if (nq.length < 3) return null;
@@ -861,7 +1009,7 @@ function setupSearch() {
   const render = () => {
     if (!list.length) { ul.innerHTML = '<li class="empty">No matches. Try another spelling, or add a district after a comma: “Hosur, Krishnagiri”.</li>'; ul.hidden = false; return; }
     ul.innerHTML = list.map((r, i) => {
-      const L = BY[r.l];
+      const L = BY[r.l] || SPOT;
       return `<li role="option" data-i="${i}" aria-selected="${i === cur}">${esc(r.d ? `${r.n} (${r.d})` : r.n)}<span class="tag" style="background:${L.color}">${esc(L.label)}</span><small>${esc(r.p)}</small></li>`;
     }).join('');
     ul.hidden = false;
@@ -871,6 +1019,11 @@ function setupSearch() {
     ul.hidden = true; input.blur();
     input.value = r.d || r.n;
     $('#clearQ').hidden = false;
+    if (r.spot) {   // a typed location: go there and show what's there
+      const ll = { lng: r.spot.lng, lat: r.spot.lat };
+      if (map) { const pad = fitPad(); map.flyTo({ center: ll, zoom: Math.max(map.getZoom(), 15), offset: [(pad.left - pad.right) / 2, (pad.top - pad.bottom) / 2], duration: 1200 }); }
+      return showHere(ll, { keepView: true });
+    }
     if (!visible.has(r.l)) setVisible(r.l, true);
     if (BY[r.l]?.kind === 'place') openPlace(r.l, r.f, { lng: r.c[0], lat: r.c[1] });
     else openFeature(r.l, r.f, r);
@@ -903,6 +1056,112 @@ function setupSearch() {
   });
   ul.addEventListener('click', e => { const li = e.target.closest('li[data-i]'); if (li) pick(list[+li.dataset.i]); });
   $('#clearQ').onclick = () => { cancel(); list = []; input.value = ''; $('#clearQ').hidden = true; ul.hidden = true; input.focus(); };
+}
+
+/* ------------------------------------------------------------------ get help: where am I, and whom to call */
+// SOS must work while the app is still loading, offline (the service worker keeps this file and the numbers) and on a
+// slow network: the call buttons show at once, and the location fills in as the GPS fix and the lookups arrive.
+let emergency = null;   // Promise<{numbers, labels}>: Google libphonenumber's emergency numbers, made at deploy time
+function emergencyNumbers() {
+  return emergency ||= getJSON('emergency.json').then(j => ({ numbers: j.numbers || {}, labels: j.labels || {} }))
+    .catch(() => { emergency = null; return { numbers: {}, labels: {} }; });
+}
+const within = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r(null), ms))]);   // null if it takes longer
+const isIndia = hits => hits?.country?.props.iso2 === 'IN' || (!hits?.country && hits?.sea?.props.country === 'India');
+function helpMessage(ll, acc, hits, env) {   // plain characters only, so an SMS stays in the cheap 160-character encoding
+  const c = window.GEO ? GEO.codes(ll.lat, ll.lng) : { dec: `${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)}` };
+  const place = LEVELS.map(id => hits[id]?.props.name).filter(Boolean).join(', ');
+  const at = `${ll.lat.toFixed(5)},${ll.lng.toFixed(5)}`;
+  return ['I need help. I am here:', `${c.dec} (accuracy about ${Math.round(acc)} m)`, c.plus && `Plus Code: ${c.plus}`,
+    isIndia(hits) && c.digipin && `DIGIPIN: ${c.digipin}`, place && `Place: ${place}`,
+    hits.police && `Police station limits: ${hits.police.props.name}`,
+    env?.parks?.length && `Inside: ${env.parks.map(p => p.name || parkKind(p.cls)).join(', ')}`,
+    `Map: ${location.origin}${location.pathname}#map=16/${at.replace(',', '/')}&at=${at}`].filter(Boolean).join('\n');
+}
+let help = null, helpWatch = null, helpText = '';   // the open SOS sheet's state
+function stopWatch() {
+  if (helpWatch != null) navigator.geolocation.clearWatch(helpWatch);
+  helpWatch = null;
+}
+function stopHelp() { stopWatch(); help = null; }
+function setPart(id, html) {   // replace a part of the SOS sheet only when it changed, so a button never moves under a finger
+  const el = $('#' + id);
+  if (el && el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+}
+function renderHelp() {
+  if (!help || help.my !== sheetSeq) return;
+  const { fix, err, hits, env, em } = help;
+  const country = hits ? (hits.country ? { iso2: hits.country.props.iso2, name: hits.country.props.name } : null) : help.last;
+  const list = (country && em?.numbers[country.iso2]) || [], labels = (country && em?.labels[country.iso2]) || {};
+  setPart('sosWhere', list.length ? `Emergency numbers in ${esc(country.name)}${hits ? '' : ' (your last known location)'}`
+    : em ? 'Emergency number: 112 works on mobile networks in many countries' : 'Loading the local emergency numbers…');
+  setPart('sosCalls', (list.length ? list.slice(0, 5) : ['112']).map((n, i) => `<a class="call${i ? '' : ' main'}" href="tel:${esc(n)}">
+    ${i ? '' : ICON.phone}<span>${i ? esc(n) : `Call ${esc(n)}`}${labels[n] ? `<small>${esc(labels[n])}</small>` : ''}</span></a>`).join(''));
+  if (!fix) {
+    setPart('sosLoc', err === 'denied'
+      ? '<div class="warn"><b>Location access is off</b><small>Allow location for this site in your browser settings, then tap SOS again. You can still call.</small></div>'
+      : err ? '<div class="warn"><b>No GPS fix yet</b><small>Move into the open if you can. This keeps trying while it is open.</small></div>'
+      : '<div class="loading">Finding your location… allow location access if your phone asks.</div>');
+    return;
+  }
+  const ll = { lng: fix.coords.longitude, lat: fix.coords.latitude };
+  helpText = helpMessage(ll, fix.coords.accuracy, hits || {}, env);
+  const placeNote = hits ? '' : help.slow ? ' · place not found yet (slow connection)' : ' · looking up the place…';
+  setPart('sosLoc', `<h3 class="sh-h">Your location <span>accuracy about ${Math.round(fix.coords.accuracy)} m${placeNote}</span></h3>
+    <pre class="msg">${esc(helpText)}</pre>
+    <div class="actions">
+      <a class="primary" href="sms:?&body=${encodeURIComponent(helpText)}">${ICON.msg}Send by SMS</a>
+      <a href="https://wa.me/?text=${encodeURIComponent(helpText)}" target="_blank" rel="noopener">${ICON.msg}WhatsApp</a>
+      <button data-act="help-share">${ICON.share}Share</button>
+      <button data-act="help-copy">${ICON.copy}Copy</button>
+    </div>`);
+}
+function helpSheet() {
+  if (measuring) setMeasure(false);
+  closePanel(); $('#results').hidden = true; select(null); stopHelp();
+  const my = ++sheetSeq;
+  help = { my, fix: null, err: null, hits: null, env: null, em: null, last: store.get('country', null) };
+  openSheet(`<h2 class="sh-title">Get help</h2><div class="sh-sub" id="sosWhere"></div><div class="sos-calls" id="sosCalls"></div><div id="sosLoc"></div>
+    <div class="note">If you are lost, stay where you are and save battery: someone who stays put is found faster. A text message often gets through when a call can’t.</div>
+    <div class="note">Numbers from Google’s libphonenumber data; check the local numbers when you travel.</div>`);
+  renderHelp();
+  emergencyNumbers().then(em => { if (help?.my === my) { help.em = em; renderHelp(); } });
+  if (!navigator.geolocation) { help.err = 'unsupported'; return renderHelp(); }
+  let looked = null, settle = null, lookups = 0;
+  // no deadline before the first fix (the permission prompt may take a while); after it, 15 s to improve the accuracy
+  setTimeout(() => { if (help?.my === my && !help.fix && !help.err) { help.err = 'slow'; renderHelp(); } }, 30000);
+  const wid = helpWatch = navigator.geolocation.watchPosition(async p => {
+    if (help?.my !== my) return navigator.geolocation.clearWatch(wid);   // a newer SOS sheet has its own watch
+    if (sheetSeq !== my) return stopHelp();                              // this sheet was closed
+    if (help.fix && p.coords.accuracy >= help.fix.coords.accuracy) return;
+    help.fix = p; help.err = null;
+    renderHelp();
+    if (p.coords.accuracy <= 15) stopWatch();
+    else settle ||= setTimeout(() => { if (help?.my === my) stopWatch(); }, 15000);
+    if (map && !looked) map.flyTo({ center: [p.coords.longitude, p.coords.latitude], zoom: Math.max(map.getZoom(), 15), duration: 1000 });
+    const ll = { lng: p.coords.longitude, lat: p.coords.latitude };
+    if (looked && distKm(looked, ll) < 0.1) return;   // look the place up again only if the fix moved 100 m
+    looked = ll;
+    const n = ++lookups, current = () => help?.my === my && n === lookups;   // a slower, older lookup never overwrites a newer one
+    setTimeout(() => { if (current() && !help.hits) { help.slow = true; renderHelp(); } }, 6000);
+    lookup(ll.lng, ll.lat).then(hits => {
+      if (!current()) return;
+      help.hits = hits; help.slow = false;
+      if (hits.country) store.set('country', { iso2: hits.country.props.iso2, name: hits.country.props.name });
+      renderHelp();
+    }).catch(() => {});
+    surroundings(ll).then(env => { if (current() && env) { help.env = env; renderHelp(); } }).catch(() => {});
+  }, e => {
+    if (help?.my !== my) return navigator.geolocation.clearWatch(wid);
+    if (sheetSeq !== my) return stopHelp();   // the sheet was closed: don't keep the GPS on
+    if (e.code === 1) { stopWatch(); help.err = 'denied'; }
+    else if (!help.fix) help.err = 'slow';   // timeouts: keep watching
+    renderHelp();
+  }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+}
+async function shareText(text) {
+  try { if (navigator.share) { await navigator.share({ text }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  copyText(text, 'Copied your location');
 }
 
 /* ------------------------------------------------------------------ measure */
@@ -974,11 +1233,15 @@ function aboutPanel() {
   openPanel(`<h2>Boundary Maps</h2>
     <p>Borders that change as you zoom: country, state, district, taluk and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits, Bengaluru wards and sea borders. Tap anywhere, on land or at sea, to see every jurisdiction for that spot and its height above sea level.</p>
     <p>Map views (Layers button) show every road with highway numbers, railways and stations worldwide, airports worldwide, rivers and lakes, and terrain with contour lines and 3D. Tap a station or airport for its details. Outside India, the sheet shows the nearest postal code.</p>
+    <p>Anywhere in the world, the sheet warns about roads and bridges under construction, fords and closed roads nearby, says when a spot is inside a national park or other protected area, and gives the spot's Plus Code, UTM and MGRS grid references (and DIGIPIN in India). Search accepts any of these, or coordinates. <b>SOS</b> finds you by GPS and shows the local emergency numbers, with a message about where you are to send by SMS or WhatsApp.</p>
     <p>Roads, railways and places come from OpenStreetMap, which volunteers keep up to date. If a road is missing, use “Add a missing road or place” in the sheet: it leaves a note on OpenStreetMap at that spot for volunteer mappers. Once someone maps it, it appears here after the next map update.</p>
     <p>${[['village', 'villages'], ['taluk', 'taluks / tehsils'], ['district', 'districts'], ['ac', 'assembly constituencies'], ['pin', 'PIN code areas']].filter(([id]) => n(id)).map(([id, t]) => `<b>${n(id)}</b> ${t}`).join(' · ')}</p>
     <h3>Data sources</h3><ul>${src}<li>Base map, roads, railways and water © OpenStreetMap contributors, OpenFreeMap</li>
       <li>Heights and terrain: Mapterhorn (Copernicus GLO-30 DEM © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA); contour lines drawn with maplibre-contour</li>
-      <li>Sea depth: Mapzen terrain tiles on AWS Open Data (ETOPO1, NOAA)</li></ul>
+      <li>Sea depth: Mapzen terrain tiles on AWS Open Data (ETOPO1, NOAA)</li>
+      <li>Road warnings and protected areas: OpenStreetMap contributors, via OpenFreeMap</li>
+      <li>Emergency numbers: Google libphonenumber (Apache 2.0)</li>
+      <li>Location codes: Plus Codes (Open Location Code, Apache 2.0); DIGIPIN, India Post (Apache 2.0)</li></ul>
     <p>India's outline follows the Survey of India. Borders are indicative and must not be used for legal purposes. Data updated ${esc((BUILD.built || '').slice(0, 10) || '—')}.</p>
     <h3>Help improve it</h3>
     <p><a href="https://github.com/${REPO}" target="_blank" rel="noopener">Source code and data pipeline on GitHub</a> · <a href="https://github.com/${REPO}/issues/new" target="_blank" rel="noopener">Report a problem</a></p>`);
@@ -1005,7 +1268,7 @@ function toggleSave() {
 /* ------------------------------------------------------------------ share, hash, report */
 function hashParams() { return Object.fromEntries(new URLSearchParams(location.hash.slice(1))); }
 function viewCenter() {   // the middle of the map, also without WebGL (from the link), else India
-  if (map) { const c = map.getCenter(); return { lng: c.lng, lat: c.lat }; }
+  if (map) { const c = map.getCenter().wrap(); return { lng: c.lng, lat: c.lat }; }
   const [, lat, lng] = (hashParams().map || '').split('/').map(Number);
   return Number.isFinite(lat) && Number.isFinite(lng) ? { lng, lat } : { lng: 78.9, lat: 21.1 };
 }
@@ -1052,36 +1315,12 @@ function followHash() {
 }
 addEventListener('hashchange', followHash);
 
-function bindUI() {
-  setupSearch();
-  $('#menuBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Boundary Maps') ? aboutPanel() : closePanel());
-  $('#layersBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Layers') ? layersPanel() : closePanel());
-  $('#savedBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Saved') ? savedPanel() : closePanel());
-  $('#locateBtn').onclick = () => {
-    if (measuring) setMeasure(false);
-    if (geo) return geo.trigger();
-    navigator.geolocation.getCurrentPosition(p => showHere({ lng: p.coords.longitude, lat: p.coords.latitude }),
-      () => toast('Couldn’t get your location. Check that location access is allowed.'), { enableHighAccuracy: true, timeout: 15000 });
-  };
-  $('#measureBtn').onclick = () => setMeasure(!measuring);
-  $('#mUndo').onclick = () => { mPts.pop(); drawMeasure(); };
-  $('#mClear').onclick = () => { mPts = []; drawMeasure(); };
-  $('#mDone').onclick = () => setMeasure(false);
-  $('#sheetClose').onclick = () => { sheetSeq++; closeSheet(); select(null); setHash({ at: null, sel: null, n: null }); };
-  $('#panel').addEventListener('click', e => {
-    if (e.target.closest('[data-close]')) return closePanel();
-    const go = e.target.closest('[data-go]'), del = e.target.closest('[data-del]');
-    if (go) { e.preventDefault(); const s = store.get('saved', [])[+go.dataset.go]; closePanel(); map?.flyTo({ center: [s.lng, s.lat], zoom: Math.max(map.getZoom(), 13) }); showHere({ lng: s.lng, lat: s.lat }, { keepView: true }); }
-    if (del) { const list = store.get('saved', []); list.splice(+del.dataset.del, 1); store.set('saved', list); savedPanel(); }
-  });
-  $('#panel').addEventListener('change', async e => {
-    const t = e.target;
-    if (t.dataset.layer) setVisible(t.dataset.layer, t.checked);
-    if (t.dataset.view) { await setView(t.dataset.view, t.checked); if (t.dataset.view === '3d' && !$('#panel').hidden) layersPanel(); }
-    if (t.name === 'base' && map) { base = t.value; store.set('base', base); await restyle(); }
-  });
+function bindEarly() {
+  $('#helpBtn').onclick = () => helpSheet();
+  $('#sheetClose').onclick = () => { sheetSeq++; stopHelp(); closeSheet(); select(null); setHash({ at: null, sel: null, n: null }); };
   $('#sheet').addEventListener('click', e => {
-    const show = e.target.closest('[data-show]'), dl = e.target.closest('[data-dl]'), act = e.target.closest('[data-act]');
+    const show = e.target.closest('[data-show]'), dl = e.target.closest('[data-dl]'), act = e.target.closest('[data-act]'), cp = e.target.closest('[data-copy]');
+    if (cp) return copyText(cp.dataset.copy);
     if (show) {
       const [key, fid] = show.dataset.show.split(':'), id = key.split('--')[0];
       select(key, +fid);
@@ -1097,9 +1336,39 @@ function bindUI() {
       if (a === 'share') share(here?.title || 'Boundary Maps');
       if (a === 'share-sel') share($('#sheet .sh-title')?.textContent || 'Boundary Maps');
       if (a === 'save') toggleSave();
+      if (a === 'help-share') shareText(helpText);
+      if (a === 'help-copy') copyText(helpText, 'Copied your location');
     }
   });
   $('#sheet').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-show]')) e.target.click(); });
+}
+function bindUI() {
+  setupSearch();
+  $('#menuBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Boundary Maps') ? aboutPanel() : closePanel());
+  $('#layersBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Layers') ? layersPanel() : closePanel());
+  $('#savedBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Saved') ? savedPanel() : closePanel());
+  $('#locateBtn').onclick = () => {
+    if (measuring) setMeasure(false);
+    if (geo) return geo.trigger();
+    navigator.geolocation.getCurrentPosition(p => showHere({ lng: p.coords.longitude, lat: p.coords.latitude }, { mine: true }),
+      () => toast('Couldn’t get your location. Check that location access is allowed.'), { enableHighAccuracy: true, timeout: 15000 });
+  };
+  $('#measureBtn').onclick = () => setMeasure(!measuring);
+  $('#mUndo').onclick = () => { mPts.pop(); drawMeasure(); };
+  $('#mClear').onclick = () => { mPts = []; drawMeasure(); };
+  $('#mDone').onclick = () => setMeasure(false);
+  $('#panel').addEventListener('click', e => {
+    if (e.target.closest('[data-close]')) return closePanel();
+    const go = e.target.closest('[data-go]'), del = e.target.closest('[data-del]');
+    if (go) { e.preventDefault(); const s = store.get('saved', [])[+go.dataset.go]; closePanel(); map?.flyTo({ center: [s.lng, s.lat], zoom: Math.max(map.getZoom(), 13) }); showHere({ lng: s.lng, lat: s.lat }, { keepView: true }); }
+    if (del) { const list = store.get('saved', []); list.splice(+del.dataset.del, 1); store.set('saved', list); savedPanel(); }
+  });
+  $('#panel').addEventListener('change', async e => {
+    const t = e.target;
+    if (t.dataset.layer) setVisible(t.dataset.layer, t.checked);
+    if (t.dataset.view) { await setView(t.dataset.view, t.checked); if (t.dataset.view === '3d' && !$('#panel').hidden) layersPanel(); }
+    if (t.name === 'base' && map) { base = t.value; store.set('base', base); await restyle(); }
+  });
   document.addEventListener('click', e => { if (e.target.closest('[data-about]')) { e.preventDefault(); aboutPanel(); } });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePanel(); if (measuring) setMeasure(false); } });
 }

@@ -8,6 +8,7 @@ setup (once):
   python tests/make_sea_sample.py build/raw && python tests/make_places_sample.py build/raw
   OVERTURE_RELEASE=2026-12-16.0 python pipeline/build.py --villages KARNATAKA,KERALA --police Karnataka   # airports, overview railways: GitHub
   bash pipeline/fetch_fonts.sh
+  python pipeline/emergency_numbers.py web/emergency.json    # SOS numbers (needs GitHub)
 run:
   python tests/test_app.py          # prints checks; screenshots in tests/out/
 Synthetic terrain: 900 m everywhere with a 1,500 m hill at Nandi Hills (13.37, 77.68). Sea depth: 2,500 m everywhere."""
@@ -61,7 +62,7 @@ async def routes(pg):
         u = r.request.url.split("?")[0]
         for k, v in SCRIPTS.items():
             if u.endswith(k):
-                return await r.fulfill(path=v)
+                return await r.fulfill(path=v, headers={"Access-Control-Allow-Origin": "*"})
         await r.abort()
 
     async def ofm(r):
@@ -214,7 +215,84 @@ async def main():
             check("10557" in t and "Nearest postal code" in t, f"postal code outside India: {t[:80]}…")
             t = await sheet_at(pg, "48.13740,11.57550")
             check("80331" in t and "Dinea" not in t, f"a company's code is passed over for the area's: {t[:80]}…")
+            # road warnings, protected areas and location codes, from the synthetic OpenStreetMap tiles
+            async def sheet_wait(at, sel):
+                await sheet_at(pg, at, wait_height=False)
+                try:
+                    await pg.wait_for_selector(sel, timeout=15000)
+                except Exception:
+                    pass
+                return (await pg.inner_text("#sheetBody")).replace("\n", " | ")
+            t = await sheet_wait("12.95000,77.70600", ".warn")
+            check("Bridge under construction" in t, f"a bridge under construction is flagged: {t[:90]}…")
+            t = await sheet_wait("13.04200,77.64000", ".warn")
+            check("Ford" in t, f"a ford is flagged: {t[:80]}…")
+            t = await sheet_wait("13.02600,77.61500", ".warn")
+            check("Road closed to the public" in t, f"a closed public road is flagged: {t[:80]}…")
+            t = await sheet_wait("13.06050,77.70100", "#elevRow .row")
+            await pg.wait_for_timeout(1500)
+            check("⚠" not in await pg.inner_text("#sheetBody"), "a private driveway is not flagged")
+            t = await sheet_wait("27.71720,85.32400", ".codes")
+            check("Plus Code" in t and "DIGIPIN" not in t, "no DIGIPIN outside India (Kathmandu)")
+            t = await sheet_wait("12.80000,77.58000", "#parkRow .row")
+            check("Bannerghatta National Park" in t and "permit" in t, f"a national park is named in the sheet: {t[:100]}…")
+            t = await sheet_wait("12.97000,77.75000", "#elevRow .row")
+            check("⚠" not in t and "Protected area" not in t, "no warnings where there is nothing to warn about")
+            t = await sheet_wait("12.97817,77.56957", ".codes")
+            check(all(c in t for c in ("7J4VXHH9+7R", "4P3-JJL-TJ83", "12.97817, 77.56957")), f"the sheet gives Plus Code, DIGIPIN and coordinates: …{t[-160:]}")
+            await pg.click(".codes summary")
+            t = await pg.inner_text("#sheetBody")
+            check("43P GQ 78756 36126" in t and "12°58′41.4″N" in t, "more formats: MGRS and degrees")
+            await pg.goto(f"http://localhost:{PORT}/?r=haz#map=14.5/12.951/77.712")
+            await pg.wait_for_timeout(3500)
+            await pg.screenshot(path=OUT / "hazards.png")
+            check(pixels(OUT / "hazards.png", (220, 38, 38), 40) > 150, "the roads view draws roads under construction in red")
+            await pg.click("#layersBtn"); await pg.check('[data-view="nature"]'); await pg.click("#layersBtn")
+            await pg.evaluate("location.hash='#map=11/12.80/77.58'")
+            await pg.wait_for_timeout(3500)
+            await pg.screenshot(path=OUT / "parks.png")
+            check(pixels(OUT / "parks.png", (21, 128, 61), 50) > 150, "the parks view outlines the national park")
+            for q, la, ln, what in (("XHCV+JR", 12.9716, 77.5946, "a short Plus Code near the map"), ("39J-49L-L8T4", 28.6228, 77.2130, "DIGIPIN"),
+                                    ("8FW4V75V+8Q", 48.8584, 2.2945, "a Plus Code"), ("12.9716, 77.5946", 12.9716, 77.5946, "coordinates"),
+                                    ("43P GQ 78756 36126", 12.97817, 77.56957, "MGRS")):
+                await pg.evaluate("location.hash='#map=11/12.97/77.59'")
+                await pg.wait_for_timeout(800)
+                await pg.fill("#q", q)
+                await pg.wait_for_timeout(1200)
+                first = await pg.inner_text('#results li[data-i="0"]')
+                await pg.click('#results li[data-i="0"]')
+                await pg.wait_for_timeout(3000)
+                at = re.search(r"at=(-?[\d.]+),(-?[\d.]+)", await pg.evaluate("location.hash"))
+                check("Location" in first and at is not None and abs(float(at[1]) - la) < 0.001 and abs(float(at[2]) - ln) < 0.001,
+                      f"search by {what} opens that spot: {first[:40]!r} → {at and at.group(0)}")
+                await pg.click("#sheetClose")
             check(not errors, f"no page errors {errors[:2]}")
+
+            # SOS: a GPS fix, the local emergency numbers and a message to send
+            for la, ln, call, country, extra in ((12.9781, 77.5695, "Call 112", "India", "DIGIPIN:"), (40.7484, -73.9967, "Call 911", "United States", "Plus Code:")):
+                ctx = await b.new_context(viewport={"width": 400, "height": 860}, geolocation={"latitude": la, "longitude": ln, "accuracy": 12}, permissions=["geolocation"])
+                pg2 = await ctx.new_page()
+                await routes(pg2)
+                await pg2.goto(f"http://localhost:{PORT}/#map=11/{la}/{ln}")
+                await pg2.wait_for_timeout(3000)
+                await pg2.click("#helpBtn")
+                await pg2.wait_for_selector("#sosLoc .msg", timeout=20000)
+                await pg2.wait_for_function("document.querySelector('#sosLoc .msg')?.textContent.includes('Place:')", timeout=20000)
+                t = (await pg2.inner_text("#sheetBody")).replace("\n", " | ")
+                sms = await pg2.get_attribute('a[href^="sms:"]', "href") or ""
+                check(call in t and country in t and f"{la:.5f}, {ln:.5f}" in t and extra in t, f"SOS in {country}: {t[:110]}…")
+                check("Plus%20Code" in sms and f"{la:.5f}" in sms, "the SOS message goes into the SMS link")
+                await ctx.close()
+            ctx = await b.new_context(viewport={"width": 400, "height": 860})   # location not allowed
+            pg2 = await ctx.new_page()
+            await routes(pg2)
+            await pg2.goto(f"http://localhost:{PORT}/#map=11/12.97/77.59")
+            await pg2.wait_for_timeout(3000)
+            await pg2.click("#helpBtn")
+            await pg2.wait_for_selector("#sosLoc .warn", timeout=25000)
+            t = (await pg2.inner_text("#sheetBody")).replace("\n", " | ")
+            check("Location access is off" in t and "Call 112" in t, f"SOS with location blocked still offers a call: {t[:100]}…")
+            await ctx.close()
 
             # Safari private browsing adds noise to canvas reads: heights must then come through VideoFrame, still exact
             ctx = await b.new_context(viewport={"width": 400, "height": 860})
@@ -228,10 +306,16 @@ async def main():
             await b.close()
 
             b = await p.chromium.launch(args=["--disable-webgl", "--disable-3d-apis"])
-            pg = await b.new_page(viewport={"width": 400, "height": 860})
+            pg = await b.new_page(viewport={"width": 400, "height": 860}, geolocation={"latitude": 12.9781, "longitude": 77.5695, "accuracy": 12}, permissions=["geolocation"])
             await routes(pg)
             t = await sheet_at(pg, "9.95000,76.10000")
             check("Territorial sea of India" in t and "About 2,500 m" in t, "without WebGL: sea zone and depth still work")
+            t = await sheet_at(pg, "12.95000,77.70600", wait_height=False)
+            await pg.wait_for_selector(".warn", timeout=15000)
+            check("Bridge under construction" in await pg.inner_text("#sheetBody"), "without WebGL: road warnings still work")
+            await pg.click("#helpBtn")
+            await pg.wait_for_selector("#sosLoc .msg", timeout=20000)
+            check("Call 112" in await pg.inner_text("#sheetBody"), "without WebGL: SOS still works")
             await b.close()
     finally:
         srv.kill()

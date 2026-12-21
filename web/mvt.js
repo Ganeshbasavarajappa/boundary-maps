@@ -121,5 +121,32 @@
     return out;
   }
 
-  window.MVT = { tileAt, hits, points };
+  function segDist(px, py, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    const k = l2 ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(px - a[0] - k * dx, py - a[1] - k * dy);
+  }
+
+  /** Line features of `layerName` in tile t that pass `keep(props)`, each with `d`: its distance from the point
+   *  at t.fx, t.fy in tile units (`extent` units per tile; fx, fy may lie outside 0–1 for a neighbouring tile). */
+  function lines(buf, layerName, t, keep = () => true) {
+    const r = new R(new Uint8Array(buf)), out = [];
+    while (r.i < r.b.length) {
+      const tag = r.v(), f = tag >> 3, wt = tag & 7;
+      if (f !== 3) { r.skip(wt); continue; }
+      const L = layer(r.bytes());
+      if (L.name !== layerName) continue;
+      const px = t.fx * L.extent, py = t.fy * L.extent;
+      for (const fb of L.features) {
+        const F = feature(fb, L);
+        if (F.type !== 2 || !keep(F.props)) continue;
+        let d = Infinity;
+        for (const part of rings(F.geom)) for (let i = 1; i < part.length; i++) d = Math.min(d, segDist(px, py, part[i - 1], part[i]));
+        out.push({ id: F.id, props: F.props, d, extent: L.extent });
+      }
+    }
+    return out;
+  }
+
+  window.MVT = { tileAt, hits, points, lines };
 })();
