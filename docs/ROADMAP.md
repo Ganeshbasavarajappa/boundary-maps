@@ -37,10 +37,12 @@
 - [x] ZIP code areas in the USA (#14), house numbers, shops and a street-photo link (#16), saved places to and from a file (part of #10)
 - [x] Search and shape files are gzipped at deploy time, which makes room under the 1 GB limit
 
+## v1.5 (December 2026)
+- [x] Names in the local language for Indian states, districts, taluks and villages, in the sheet and in search (#6)
+- [x] Neighbourhoods and city districts worldwide (#15)
+
 ## Next (each is a GitHub issue)
-1. **Local-language names** (#6): Wikidata or Overture; needs a look at what they cover.
-2. **City wards worldwide** (#15): Overture divisions.
-3. **Accounts and sync** (#10): needs the owner's Supabase project.
-4. **Karnataka hoblis** (#2) and **census-year districts** (#28): need permission from K-GIS and India State Stories.
-5. **Villages of Arunachal Pradesh, Meghalaya, Manipur and Nagaland** (#5): the open sources cover 0 to 24% of the land.
-6. **Going live**: see [LAUNCH.md](LAUNCH.md).
+1. **Accounts and sync** (#10): needs the owner's Supabase project.
+2. **Karnataka hoblis** (#2) and **census-year districts** (#28): need permission from K-GIS and India State Stories.
+3. **Villages of Arunachal Pradesh, Meghalaya, Manipur and Nagaland** (#5): the open sources cover 0 to 24% of the land.
+4. **Going live**: see [LAUNCH.md](LAUNCH.md).

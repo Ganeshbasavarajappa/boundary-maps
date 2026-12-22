@@ -36,7 +36,7 @@ const VIEWS = [
   { id: 'history', label: 'Borders in the past (OpenHistoricalMap)' },
 ];
 const LEVELS = ['village', 'panchayat', 'taluk', 'district', 'state', 'country'];          // most detailed first
-const ROWS = [...LEVELS, 'ac', 'pc', 'pin', 'zip', 'postal', 'police', 'ward', 'sea'];
+const ROWS = ['hood', ...LEVELS, 'ac', 'pc', 'pin', 'zip', 'postal', 'police', 'ward', 'sea'];
 const POI_LAYERS = ['v_station', 'v_station_all', 'v_airport'];   // tappable symbols: a tap on one opens its details
 const ICON = {
   share: '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.9l7.6-3.8M8.2 13.1l7.6 3.8"/></svg>',
@@ -584,7 +584,7 @@ function poiHTML(poi) {
     if (/^https?:\/\//.test(p.wiki || '')) links.push(`<a href="${esc(p.wiki)}" target="_blank" rel="noopener">Wikipedia</a>`);
   }
   return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc(kindWord)}</span>
-    <span class="v plain">${esc(p.name || '')}${extra.length ? `<small>${esc(extra.join(' · '))}</small>` : ''}${links.length ? `<small class="links">${links.join(' · ')}</small>` : ''}</span></div>`;
+    <span class="v plain">${esc(p.name || '')}${extra.some(Boolean) ? `<small>${esc(extra.filter(Boolean).join(' · '))}</small>` : ''}${links.length ? `<small class="links">${links.join(' · ')}</small>` : ''}</span></div>`;
 }
 function poiKind(poi) {
   const k = poi.props.kind;
@@ -830,7 +830,7 @@ async function lookup(lng, lat) {
       const r = await p.getZxy(t.z, t.x, t.y);
       if (!r || !r.data) return;
       const found = MVT.hits(r.data, L.id, t).sort((a, b) => (a.props.rank ?? 0) - (b.props.rank ?? 0));   // sea zones overlap: most specific first
-      if (found.length && !hits[L.id]) hits[L.id] = { ...found[0], key };
+      if (found.length && !hits[L.id]) hits[L.id] = { ...found[0], key, more: L.id === 'hood' ? found.slice(1).map(f => f.props.name) : undefined };   // a neighbourhood may lie in a bigger one
     } catch (e) { console.warn('lookup', key, e); }
   })));
   return hits;
@@ -899,9 +899,10 @@ function rowHTML(id, h) {
     if (['CA', 'NL', 'GB', 'IE', 'MT', 'CL', 'AR', 'BR', 'CN'].includes(p.cc)) extra.push('only the first part of the code');
   }
   if (id === 'ward' && p.city) extra.push(p.city);
+  if (id === 'hood') extra.push([p.alt, [...new Set([...(h.more || []), p.city])].filter(x => x && x !== p.name).join(', ')].filter(Boolean).join(' · '));
   if (p.note) extra.push(p.note);
-  return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc({ sea: 'Sea zone', postal: 'Postal code', zip: 'ZIP code area', ward: 'City ward', district: p.country ? 'District / county' : 'District' }[id] || L.label)}</span>
-    <span class="v" data-show="${h.key}:${h.id}" role="button" tabindex="0">${esc(p.name)}${extra.length ? `<small>${esc(extra.join(' · '))}</small>` : ''}</span>
+  return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc({ sea: 'Sea zone', postal: 'Postal code', zip: 'ZIP code area', ward: 'City ward', hood: 'Neighbourhood', district: p.country ? 'District / county' : 'District' }[id] || L.label)}</span>
+    <span class="v" data-show="${h.key}:${h.id}" role="button" tabindex="0">${esc(p.name)}${p.local ? ` <span class="loc">${esc(p.local)}</span>` : ''}${extra.some(Boolean) ? `<small>${esc(extra.filter(Boolean).join(' · '))}</small>` : ''}</span>
     ${L.export && !(id === 'district' && p.country) ? `<button class="dl" data-dl="${id}:${h.id}:kml" aria-label="Download ${esc(L.label)} boundary as KML">KML</button>` : ''}</div>`;
 }
 
@@ -930,7 +931,7 @@ function renderHere() {
     : 'No boundary data for this spot';
   const sub = here.poi ? [poiKind(here.poi), [hits.district?.props.name, hits.state?.props.name || hits.country?.props.name].filter(Boolean).join(', ')].filter(Boolean).join(' · ') : where;
   openSheet(`
-    <h2 class="sh-title">${esc(here.title)}</h2>
+    <h2 class="sh-title">${esc(here.title)}${!here.poi && top && hits[top].props.local ? ` <span class="loc">${esc(hits[top].props.local)}</span>` : ''}</h2>
     <div class="sh-sub">${esc(sub)}</div>
     <div id="histBox">${histHTML()}</div>
     ${here.warnTop ? warnHTML() : ''}
@@ -1047,6 +1048,8 @@ function skeleton(s) {
   const first = s ? String.fromCodePoint(s.codePointAt(0)) : '';
   return first + s.slice(first.length).replace(/[aeiouy]/g, '');
 }
+const LATIN = /^[\p{Script=Latin}\p{Nd}]/u;
+const shardKey = n => [...n].slice(0, LATIN.test(n) ? 3 : 2).join('');   // n: a norm()ed name. Other scripts: 2 letters (as shard_key() in pipeline/*.py)
 const head3 = s => [...s].slice(0, 3).join('');   // a shard key: the first 3 characters (as pipeline/*.py slice them)
 const sounds = new Map();
 function soundShard(key) {   // a missing file (no names with that start) is remembered as empty; a failed fetch is tried again
@@ -1056,7 +1059,7 @@ function soundShard(key) {   // a missing file (no names with that start) is rem
 }
 async function soundAlike(q, filters, seen) {   // rows whose names sound like q: _sound 1 = the whole name, 2 = its start
   const sk = skeleton(q), n = [...sk].length;
-  if (n < 3 || [...norm(q)].length < 4 || /\d/.test(q)) return [];   // like the index: no short names, no codes
+  if (n < 3 || !LATIN.test(norm(q)) || [...norm(q)].length < 4 || /\d/.test(q)) return [];   // like the index: no short names, no codes
   const want = [];
   for (const [key, list] of Object.entries(await soundShard(head3(sk)))) {   // a whole name that sounds the same counts only
     for (const [s, i] of list) if (s.startsWith(sk)) want.push({ key, i, how: s === sk && n >= 4 ? 1 : 2, len: s.length });   // for 4+ letters: Hebbal ≠ Hubli
@@ -1079,10 +1082,10 @@ async function search(text) {
   if (spot) return [{ spot, l: '_spot', n: spot.code, p: `${spot.kind} · ${spot.lat.toFixed(5)}, ${spot.lng.toFixed(5)}` }];
   const [first, ...rest] = text.split(',');
   const nq = norm(first), filters = rest.map(norm).filter(Boolean);
-  if (nq.length < 3) return null;
+  if ([...nq].length < (LATIN.test(nq) ? 3 : 2)) return null;
   const sk = skeleton(first);
-  if ([...sk].length >= 3 && !/\d/.test(first)) soundShard(head3(sk));   // start loading the sound-alike index alongside
-  const rows = await shard(head3(nq));
+  if ([...sk].length >= 3 && LATIN.test(nq) && !/\d/.test(first)) soundShard(head3(sk));   // start loading the sound-alike index alongside
+  const rows = await shard(shardKey(nq));
   const order = Object.fromEntries([...LAYERS.map((l, i) => [l.id, i]), ...PLACES.map(l => [l.id, LAYERS.length])]);   // places: one group
   const ctr = viewCenter(), k = Math.cos(ctr.lat * Math.PI / 180);
   const far = r => {   // squared distance (degrees) from the middle of the map
@@ -1100,15 +1103,17 @@ async function search(text) {
   // Ranking: how well the name matches plus how big the place is, so a district that sounds like the query (Tumkur:
   // Tumakuru) comes before a village that matches it exactly, and a code typed exactly (BLR, SBC) comes first.
   //   match: exact 0; starts with the query, or the whole name sounds the same 1.5; starts the way the query sounds 3
-  //   level: district or bigger 0, taluk 1, other areas (constituencies, PIN areas, police limits, wards) 2, village or place 3.5
+  //   level: district or bigger 0, taluk 1, other areas (constituencies, PIN areas, police limits, wards) 2, village, neighbourhood or place 3.5
   // For a station or airport, an exact alternate name counts as exact only if it is a code: an old name or a keyword such
   // as the city it serves ("Bengaluru" for HAL Airport) must not push the districts down.
   for (const r of await soundAlike(first, filters, seen).catch(() => [])) out.push(r);
   const place = r => BY[r.l]?.kind === 'place', code = r => r.d && place(r) && /^[A-Z0-9]{2,5}$/.test(r.n);
-  const LEVEL = { country: 0, state: 0, district: 0, taluk: 1, panchayat: 3.5, village: 3.5 };
+  const LEVEL = { country: 0, state: 0, district: 0, taluk: 1, panchayat: 3.5, village: 3.5, hood: 3.5 };
   const level = r => (place(r) ? 3.5 : r.l === 'district' && r.i ? 2.5 : LEVEL[r.l] ?? 2);   // districts outside India (i: 1): 48,000 of them must not bury India's places
+  // other scripts: norm() drops vowel signs, so मूल and माली look the same; the name spelt as typed comes first
+  const typed = first.trim().normalize('NFC'), vowels = r => (LATIN.test(nq) || r.n.normalize('NFC').startsWith(typed) ? 0 : 1);
   const match = r => (r._sound ? (r._sound === 1 ? 1.5 : 3) : r._n === nq && !(r.d && place(r) && !code(r)) ? 0 : 1.5);
-  const score = r => (!r._sound && r._n === nq && code(r) ? -1 : match(r) + level(r));
+  const score = r => (!r._sound && r._n === nq && code(r) ? -1 : match(r) + level(r) + 4 * vowels(r));
   out.sort((a, b) => score(a) - score(b) || !!a._sound - !!b._sound || order[a.l] - order[b.l] || (a.i ?? 0) - (b.i ?? 0)
     || a.n.length - b.n.length || far(a) - far(b) || a.n.localeCompare(b.n));
   return out.slice(0, 40);
@@ -1690,7 +1695,7 @@ async function saveArea(plan, old) {
         let r = null;
         for (let attempt = 0; attempt < 2 && r === null; attempt++) r = await pm.getZxy(z, x, y, sig).then(t => t || undefined, () => null);
         if (r === null) saving.failed++;
-        if (r?.data && z === B.z1 && BY[B.id]?.kind !== 'place') for (const f of MVT.decode(r.data, B.id, 3).feats) if (f.props.name) names.add(String(f.props.name));
+        if (r?.data && z === B.z1 && BY[B.id]?.kind !== 'place') for (const f of MVT.decode(r.data, B.id, 3).feats) for (const n of [f.props.name, f.props.local, f.props.alt]) if (n) names.add(String(n));   // also as searched in the local script
         tick();
       });
     }
@@ -1701,7 +1706,7 @@ async function saveArea(plan, old) {
     // search: the shards that hold the area's place names as typed, up to 10 MB (a shard holds every name in the
     // country that starts with the same three letters, so common ones are big)
     let spent = 0;
-    await pool([...new Set([...names].map(n => head3(norm(n))).filter(k => [...k].length === 3))], 6, async k => {
+    await pool([...new Set([...names].map(n => shardKey(norm(n))).filter(k => [...k].length >= 2))], 6, async k => {
       if (spent < 10e6 && !sig.aborted) spent += (await keep(new URL(`search/${encodeURIComponent(k)}.json?v=${SV}`, location.href).href))?.byteLength || 0;
     });
     if (sig.aborted) throw new DOMException('stopped', 'AbortError');

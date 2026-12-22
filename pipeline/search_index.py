@@ -48,6 +48,11 @@ def norm(s: str) -> str:   # as in pipeline/build.py (and norm() in web/app.js)
     return "".join(ch for ch in s if ch.isalnum())
 
 
+def shard_key(name: str) -> str:   # as in pipeline/build.py (and shardKey() in web/app.js)
+    n = norm(name)
+    return n[:3] if n[:1].isdecimal() or unicodedata.name(n[:1] or " ", "").startswith("LATIN") else n[:2]
+
+
 def fold(s: str) -> str:   # lower case without accents, keeping spaces: for matching whole words
     s = unicodedata.normalize("NFKD", str(s).lower())
     return "".join(ch for ch in s if not unicodedata.combining(ch))
@@ -91,7 +96,7 @@ def main(folder: str = "web/search"):
                 if f.startswith(cur) and (len(f) == len(cur) or not f[len(cur)].isalnum()):
                     for old in by_old[cur]:
                         n = old + r["n"][len(cur):]
-                        added[norm(n)[:3]].append({**r, "n": n, "d": r["n"], "a": 1})
+                        added[shard_key(n)].append({**r, "n": n, "d": r["n"], "a": 1})
     for key, rows in added.items():
         shards.setdefault(key, []).extend(rows)
         changed.add(key)
@@ -104,7 +109,8 @@ def main(folder: str = "web/search"):
     for key, rows in shards.items():
         for i, r in enumerate(rows):
             s = norm(r["n"])
-            if len(s) < 4 or any(ch.isdigit() for ch in s):   # short names and codes (PINs, postcodes): as typed only
+            if len(s) < 4 or any(ch.isdigit() for ch in s) or not unicodedata.name(s[0], "").startswith("LATIN"):
+                # short names, codes (PINs, postcodes) and names in other scripts: as typed only
                 continue
             sk = skeleton(r["n"])
             if len(sk) >= 3:

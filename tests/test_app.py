@@ -298,6 +298,20 @@ async def main():
             t = await sheet_at(pg, "40.75000,-73.99000")
             check("New York" in t and "District / county" in t and re.search(r"ZIP code area \| 100\d\d", t) is not None and "Nearest postal code" not in t, f"Manhattan: county and ZIP area: {t[:300]!r}")
             check(await pg.locator('[data-dl^="district:"]').count() == 0, "no KML button for districts without export files")
+            # names in the local language, and neighbourhoods
+            t = await sheet_at(pg, "13.13670,78.13260")
+            check(t.count("ಕೋಲಾರ") >= 2 and "ಜಿಲ್ಲೆ" not in t and "ಕರ್ನಾಟಕ" in t, f"Kolar: district, taluk and state in Kannada: {t[:260]!r}")
+            t = await sheet_at(pg, "13.00370,77.93970")
+            check("ಮಾಲೂರು" in t and "ನಲ್ಲೂರು" not in t, f"Malur taluk gets its own name, not a sound-alike village's: {t[:260]!r}")
+            t = await sheet_at(pg, "12.97500,77.64000")
+            check("Neighbourhood" in t and "Indiranagar" in t and "Bengaluru East" in t, f"the smallest neighbourhood first, then the bigger one: {t[:260]!r}")
+            t = await sheet_at(pg, "35.67200,139.73500")
+            check("赤坂" in t and "Akasaka" in t, f"Tokyo: neighbourhood with its English name: {t[:260]!r}")
+            for q, want in (("ಕೋಲಾರ", "ಕೋಲಾರ (Kolar)"), ("ಕೋಲ", "ಕೋಲಾರ (Kolar)"), ("赤坂", "赤坂"), ("akasaka", "Akasaka (赤坂)"), ("indiranagar", "Indiranagar")):
+                await pg.fill("#q", ""); await pg.fill("#q", q); await pg.wait_for_timeout(1200)
+                r = [x.replace("\n", " ") for x in (await pg.locator("#results li").all_inner_texts())[:12]]
+                check(any(x.startswith(want) for x in r), f"search {q}: {r[:4]}")
+            await pg.fill("#q", ""); await pg.keyboard.press("Escape")
             await pg.evaluate("localStorage.setItem('bm.saved', JSON.stringify([{name:'Home <b>x</b>', sub:'s', lat:12.9, lng:77.5, t:1}]))")
             await pg.click("#sheetClose"); await pg.click("#savedBtn")
             async with pg.expect_download() as dl:

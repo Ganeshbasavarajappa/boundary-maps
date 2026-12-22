@@ -1,9 +1,10 @@
-"""Synthetic stand-ins for the two sources this workspace can't download (Overture stations, GeoNames postal codes),
-in their real formats, so `pipeline/build.py --only rail,airport,postal` runs offline.
+"""Synthetic stand-ins for the sources this workspace can't download (Overture stations, neighbourhoods and names,
+GeoNames postal codes), in their real formats, so `pipeline/build.py --only rail,airport,postal,hood` runs offline.
 usage: python tests/make_places_sample.py build/raw"""
 import io, json, sys, zipfile
 from pathlib import Path
 import pandas as pd
+import shapely
 
 raw = Path(sys.argv[1]); raw.mkdir(parents=True, exist_ok=True)
 S = [  # name, class, wikidata, tags, lon, lat
@@ -25,6 +26,19 @@ S = [  # name, class, wikidata, tags, lon, lat
 ]
 pd.DataFrame([{"id": f"o{i}", "name": n, "class": c, "wikidata": w, "tags": json.dumps(t), "lon": x, "lat": y}
               for i, (n, c, w, t, x, y) in enumerate(S)]).to_parquet(raw / "overture_stations_2026-12-16.0.parquet")
+# local-language names of places in India: subtype, class, OpenStreetMap name, names by language, lon, lat
+N = [("county", None, "Kolar", {"kn": "ಕೋಲಾರ ಜಿಲ್ಲೆ", "en": "Kolar district"}, 78.13, 13.14), ("region", None, "Karnataka", {"kn": "ಕರ್ನಾಟಕ", "en": "Karnataka"}, 76.17, 14.52),
+     ("locality", "town", "Kolar", {"kn": "ಕೋಲಾರ", "ta": "கோலார்"}, 78.1326, 13.1367),
+     ("locality", "village", "Nallur", {"kn": "ನಲ್ಲೂರು"}, 77.98, 13.02),          # sounds like Malur (n, m): must not become the taluk's name
+     ("locality", "town", "Malur", {"kn": "ಮಾಲೂರು"}, 77.9397, 13.0037), ("locality", "town", "Mulbagal", {"kn": "Mulbagal"}, 78.3936, 13.1637)]   # not in Kannada script
+pd.DataFrame([{"subtype": s, "class": c, "name": n, "names": json.dumps([{"key": k, "value": v} for k, v in d.items()], ensure_ascii=False), "lon": x, "lat": y}
+              for s, c, n, d, x, y in N]).to_parquet(raw / "overture_names_in_2026-12-16.0.parquet")
+def box_wkb(x0, y0, x1, y1):
+    return shapely.to_wkb(shapely.box(x0, y0, x1, y1))
+H = [("h1", "neighborhood", "Indiranagar", None, "Bengaluru", box_wkb(77.63, 12.965, 77.65, 12.985)),
+     ("h2", "macrohood", "Bengaluru East", None, "Bengaluru", box_wkb(77.60, 12.95, 77.68, 13.00)),
+     ("h3", "neighborhood", "赤坂", "Akasaka", "港区", box_wkb(139.728, 35.665, 139.745, 35.680))]
+pd.DataFrame(H, columns=["id", "subtype", "name", "en", "city", "wkb"]).to_parquet(raw / "overture_hoods_2026-12-16.0.parquet")
 P = [("DE", "10557", "Berlin", "Land Berlin", 52.5244, 13.3647, "6"), ("DE", "10115", "Berlin", "Land Berlin", 52.5323, 13.3846, "6"),
      # a code for one organisation (Großempfänger), placed at its address; the app must prefer the area's 10557
      ("DE", "10863", "Landessozialgericht Berlin", "Land Berlin", 52.5251, 13.3692, "6"),
