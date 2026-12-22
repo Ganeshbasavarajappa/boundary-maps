@@ -139,3 +139,4 @@ body:has(.maplibregl-ctrl-attrib.maplibregl-compact-show) #hint{bottom:calc(62px
 #yearBar input[type=range]{flex:1;accent-color:#7c3aed;min-width:0}
 #yearBar button{border:1px solid var(--line);background:var(--soft);border-radius:14px;padding:6px 12px;min-height:38px;min-width:38px}
 #yearBar .primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+body:has(#notice:not([hidden])) #yearBar{top:calc(146px + env(safe-area-inset-top))}   /* below a notice, not under it */

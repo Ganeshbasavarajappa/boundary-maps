@@ -29,7 +29,7 @@
 - [x] Save an area for offline use (#25)
 - [x] Spelling-tolerant search (#26)
 - [x] Boundary history slider, worldwide from OpenHistoricalMap (#27)
-- [ ] India's districts at each census, 1941–2001 (#27): India State Stories digitised them, but its site says "All rights reserved" and shares the files on request, and the GitHub copy states no licence. Waiting for permission before using them.
+- [ ] India's districts at each census, 1941–2001 (#28): India State Stories digitised them, but its site says "All rights reserved" and shares the files on request, and the GitHub copy states no licence. Waiting for permission before using them.
 
 ## Next (each is a GitHub issue)
 1. **Gram panchayat boundaries**: dissolve villages by `gp_code` into a `panchayat` level between taluk and village.

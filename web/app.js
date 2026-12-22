@@ -1812,7 +1812,7 @@ function histHTML() {
   if (!h.length) return `${head}<div class="note">OpenHistoricalMap has no borders mapped here for ${year} yet.</div>`;
   const yr = d => (d == null ? '' : String(Math.floor(d)));
   return `${head}<div class="rows">${h.map(p => plainRow('#7c3aed', LEVEL_WORDS[p.admin_level] || 'Area',
-    p.name_en && p.name_en !== p.name ? `${p.name} (${p.name_en})` : p.name,
+    p.name_en && !String(p.name).toLowerCase().includes(String(p.name_en).toLowerCase()) ? `${p.name} (${p.name_en})` : p.name,   // "भारत / India" needs no "(India)"
     p.start_decdate != null || p.end_decdate != null ? `${yr(p.start_decdate) || 'before'} to ${yr(p.end_decdate) || 'now'}` : '')).join('')}</div>
     <div class="note">Borders of the past as mapped by OpenHistoricalMap volunteers: often incomplete. Today’s answer is below.</div>`;
 }
