@@ -137,6 +137,7 @@ jobs:
           python3 pipeline/search_index.py web/search || echo "::warning::Sound-alike search index not made (search still works as typed)"
           sudo apt-get install -y -q librsvg2-bin >/dev/null || { sudo apt-get update -q >/dev/null && sudo apt-get install -y -q librsvg2-bin >/dev/null; }
           for s in 192 512; do rsvg-convert -w $s -h $s web/icons/icon.svg -o web/icons/icon-$s.png; done
+          python3 pipeline/pack.py web   # last: gzips search and shape files, stops the deploy if the site is over 1 GB
 
       - uses: actions/upload-pages-artifact@v3
         with:

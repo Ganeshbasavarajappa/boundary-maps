@@ -6,7 +6,7 @@
 
 ## What it does
 - **Borders by zoom.** Country and state borders first, then district (zoom 5), taluk/tehsil (zoom 7) and village (zoom 10), drawn over an OpenStreetMap street map or satellite imagery.
-- **Tap anywhere, see everything.** Tap or use *locate me* to get the village (with its gram panchayat and block), taluk, district, state, assembly and Lok Sabha constituency, PIN code area, police station limits and Bengaluru ward for that spot. This works at any zoom, including for layers that are switched off.
+- **Tap anywhere, see everything.** Tap or use *locate me* to get the village (with its gram panchayat and block), taluk, district, state, assembly and Lok Sabha constituency, PIN code area, police station limits and city ward for that spot. This works at any zoom, including for layers that are switched off.
 - **Search that outlines.** Type a village, taluk, district, constituency or 6-digit PIN code. The map flies there and outlines the border. Add a district after a comma to narrow it down, e.g. `Hosur, Krishnagiri`.
 - **Download a border** as KML (opens in Google Earth or Google My Maps) or GeoJSON, for districts, taluks, constituencies, police stations and wards.
 - **Share a link** to a spot or a boundary, **save places** on your device, and **measure** distance and area (in km², hectares, acres and guntas).
@@ -18,6 +18,10 @@
 - **Postal codes outside India**: the sheet shows the nearest postal code (GeoNames).
 - **Road warnings, worldwide.** Roads and bridges under construction, fords and roads closed to the public are drawn in the Roads view, and the sheet warns when you tap near one (OpenStreetMap data).
 - **Parks and protected areas** (Map views → Parks, reserves and forests): national parks, nature reserves, wildlife sanctuaries and reserve forests worldwide. The sheet says when a spot is inside one, and in Karnataka links to the official trek bookings (Aranya Vihaara).
+- **Gram panchayats** as their own border between taluk and village, **city wards** for 23 Indian cities, **districts and counties worldwide**, and **ZIP code areas** in the USA.
+- **House numbers, shops and services** (Map views), and a link to street photos (Mapillary) for any spot.
+- **Land records**: the sheet links to the official portal of the state you tap (31 states and union territories).
+- **Move saved places** to another phone or computer with a file (Saved places).
 - **Location codes.** Every spot's Plus Code (works anywhere), UTM and MGRS grid references (used by search and rescue) and, in India, its DIGIPIN. Tap one to copy it. Search accepts any of them, or coordinates such as `12.9716, 77.5946`.
 - **Trek planner.** With the measure tool, tap out a route or open a GPX, KML or GeoJSON file, then tap Profile: length, climb and descent, an elevation profile you can scrub along (the point shows on the map), walking time, the villages, taluks, districts, states and countries it passes through, protected areas it enters and road warnings near it. Save it as GPX (with heights) or KML.
 - **Spelling-tolerant search.** Old spellings and transliterations find the place: Tumkur finds Tumakuru, Chikmagalur Chikkamagaluru, Bangalore the Bengaluru districts, Muenchen München. Renamed places too: Belgaum finds Belagavi, Gulbarga Kalaburagi, Bombay Mumbai.

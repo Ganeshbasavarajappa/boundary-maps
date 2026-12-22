@@ -11,7 +11,7 @@ usage:
   python pipeline/build.py --villages KARNATAKA --police Karnataka   # quick local build
   python pipeline/build.py --only village,ac      # rebuild some layers, keep the rest
 """
-import argparse, io, json, os, re, shutil, subprocess, sys, time, unicodedata, urllib.request, zipfile
+import argparse, io, json, os, re, shutil, subprocess, sys, time, unicodedata, urllib.request, zipfile, zlib
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,12 +39,48 @@ URLS = {
     "Datagov_Pincode_Boundaries.parquet": f"{RS}/postal/Datagov_Pincode_Boundaries.parquet",
     "ne_countries_ind.geojson": f"{NE}/ne_10m_admin_0_countries_ind.geojson",
     "ne_admin1.geojson": f"{NE}/ne_10m_admin_1_states_provinces.geojson",
-    "BBMP.geojson": "https://raw.githubusercontent.com/datameet/Municipal_Spatial_Data/master/Bangalore/BBMP.geojson",
+    "bhuvan_villages.geojsonl.7z": f"{RS}/villages/bhuvan_villages.geojsonl.7z",
+    "Bhuvan_JK_Villages.geojsonl.7z": f"{RS}/villages/Bhuvan_JK_Villages.geojsonl.7z",
+    "cgaz_adm2.geojson": "https://media.githubusercontent.com/media/wmgeolab/geoBoundaries/main/releaseData/CGAZ/geoBoundariesCGAZ_ADM2.geojson",
     "ne_railroads.geojson": f"{NE}/ne_10m_railroads.geojson",
     "ourairports_airports.csv": "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/airports.csv",
     "ourairports_runways.csv": "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/runways.csv",
     "geonames_postal.zip": "https://download.geonames.org/export/zip/allCountries.zip",
 }
+WARDS = "https://raw.githubusercontent.com/datameet/Municipal_Spatial_Data/master"
+OLD = "Ward map as published by DataMeet; the city may have redrawn its wards since"
+CITY_WARDS = [  # city, file, name column, number column, note. Licences: CC BY-SA 2.5 IN or CC BY 4.0 (docs/DATA_SOURCES.md)
+    ("Bengaluru (BBMP, 243 wards)", "Bangalore/BBMP.geojson", "KGISWardName", "KGISWardNo", ""),
+    ("Ahmedabad", "Ahmedabad/Wards.geojson", "Name", None, OLD),
+    ("Bhopal", "Bhopal/Bhopal_wards.geojson", "Name", "Ward_Number", OLD),
+    ("Bodh Gaya", "Bodh_Gaya/Bodh_Gaya_Wards.geojson", None, "Ward_No", OLD),
+    ("Chandigarh", "Chandigarh/Chandigarh_Wards.geojson", None, "Ward_name", OLD),
+    ("Chennai", "Chennai/Wards.geojson", "Zone_Name", "Ward_No", OLD),
+    ("Coimbatore", "Coimbatore/Cbe2011Wards.geojson", None, "2011WardNumbers", "Wards of 2011; the city may have redrawn them since"),
+    ("Delhi", "Delhi/Delhi_Wards.geojson", "Ward_Name", "Ward_No", "Wards before the 2022 redrawing (MCD now has 250)"),
+    ("Faridabad", "Faridabad/Faridabad_Wards.geojson", None, "Ward_No", OLD),
+    ("Hyderabad (GHMC)", "Hyderabad/ghmc-wards.geojson", "name", None, "Wards as mapped in OpenStreetMap in 2018"),
+    ("Jaipur", "Jaipur/Jaipur_Wards.geojson", "ZONE_NAME", "WARD_NO", OLD),
+    ("Kanpur", "Kanpur/Kanpur_wards.geojson", "Ward Name", "Ward No", OLD),
+    ("Katihar", "Katihar/Katihar_Wards.geojson", None, "Ward_No", OLD),
+    ("Kishangarh", "Kishangarh/Kishangarh_Wards.geojson", None, "Ward_No", OLD),
+    ("Kochi", "Kochi/KCH_wards.geojson", "Ward_Name", "Ward_No", "Wards of 2022; the city may have redrawn them since"),
+    ("Kolkata", "Kolkata/kolkata.geojson", None, "WARD", OLD),
+    ("Lucknow", "Lucknow/Lucknow_ward_boundary.geojson", "Ward Name", "Ward Num", OLD),
+    ("Mumbai (BMC administrative ward)", "Mumbai/BMC_Wards.geojson", "name", None, "BMC's 24 administrative wards, not the electoral wards"),
+    ("Pimpri-Chinchwad", "PCMC/pcmc-electoral-wards.geojson", None, "wardnum", OLD),
+    ("Pune", "Pune/pune-electoral-wards_2022.geojson", "Name2", "wardnum", "Electoral wards of 2022; the city may have redrawn them since"),
+    ("Purnia", "Purnia/Purnia_Wards.geojson", None, "Ward_No", OLD),
+    ("Vadodara", "Vadodara/vardodara_wards.geojson", "ward_name", "ward_no", OLD),
+    ("Vijayawada", "Vijayawada/Vijayawada_Wards.geojson", None, "WARD_NO", OLD),
+]
+ZIPS = "https://raw.githubusercontent.com/OpenDataDE/State-zip-code-GeoJSON/master"   # US Census 2010 ZCTAs, public domain
+US_STATES = ("al_alabama ak_alaska az_arizona ar_arkansas ca_california co_colorado ct_connecticut de_delaware "
+             "dc_district_of_columbia fl_florida ga_georgia hi_hawaii id_idaho il_illinois in_indiana ia_iowa ks_kansas ky_kentucky "
+             "la_louisiana me_maine md_maryland ma_massachusetts mi_michigan mn_minnesota ms_mississippi mo_missouri mt_montana "
+             "ne_nebraska nv_nevada nh_new_hampshire nj_new_jersey nm_new_mexico ny_new_york nc_north_carolina nd_north_dakota "
+             "oh_ohio ok_oklahoma or_oregon pa_pennsylvania ri_rhode_island sc_south_carolina sd_south_dakota tn_tennessee "
+             "tx_texas ut_utah vt_vermont va_virginia wa_washington wv_west_virginia wi_wisconsin wy_wyoming").split()
 # Overture Maps (bulk copies of OpenStreetMap among others): railway and metro stations from its base theme
 OVERTURE = "https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com"
 BIG_STATION = re.compile(r"\b(?:junction|jn|jct|central|terminus|terminal|cantonment|cantt|hauptbahnhof|hbf|centraal|centrale|termini|gare)\b", re.I)
@@ -210,9 +246,39 @@ def build_state(args):
 
 
 def build_district(args):
+    """Districts: India from LGD; other countries from geoBoundaries CGAZ (second-level divisions: county, district, ...)."""
     d = clean(gpd.read_parquet(fetch("LGD_Districts.parquet"), columns=["dtname", "stname", "dist_lgd", "geometry"]))
-    return gpd.GeoDataFrame({"name": d.dtname.map(tidy), "state": d.stname.map(tidy), "code": d.dist_lgd.fillna(0).astype(int)},
-                            geometry=d.geometry, crs=4326)
+    ind = gpd.GeoDataFrame({"name": d.dtname.map(tidy), "state": d.stname.map(tidy), "code": d.dist_lgd.fillna(0).astype(int),
+                            "_minzoom": LAYERS["district"]["tiles"][0], "_rank": 0, "_part": "in"}, geometry=d.geometry, crs=4326)
+    try:
+        world = world_districts(args)
+    except Exception as e:   # India's districts are essential, the world's are not
+        warn(f"world districts: {type(e).__name__}: {e}")
+        return ind
+    return pd.concat([ind, world], ignore_index=True)
+
+
+def hash_code(key: str) -> int:
+    """A feature id that survives rebuilds, for data without an official code (official codes are below 10,000,000)."""
+    return 10_000_000 + zlib.crc32(key.encode()) % 1_900_000_000
+
+
+def world_districts(args) -> gpd.GeoDataFrame:
+    w = gpd.read_file(fetch("cgaz_adm2.geojson"), engine="pyogrio")
+    w = w[(w.shapeType == "ADM2") & (w.shapeGroup != "IND") & w.shapeName.notna()].copy()   # ADM0/ADM1 rows fill countries without a second level
+    w["geometry"] = shapely.simplify(w.geometry.values, 0.0005, preserve_topology=True)
+    w = cut_out_india(clean(w))
+    names = build_country(args)
+    iso = dict(zip(names["iso"], names["name"]))
+    iso["SSD"] = iso.get("SDS", "South Sudan")   # Natural Earth's own code
+    iso.setdefault("XKX", "Kosovo")              # not in Natural Earth's India edition; geoBoundaries' name
+    key = w.shapeGroup + "|" + w.shapeID.astype(str)
+    out = gpd.GeoDataFrame({"name": w.shapeName.map(tidy), "country": w.shapeGroup.map(iso).fillna(w.shapeGroup),
+                            # ids that survive a rebuild: LGD district codes are below 10,000
+                            "code": [hash_code(k) for k in key],
+                            "_minzoom": 5, "_rank": 1, "_part": "world"}, geometry=w.geometry.values, crs=4326)
+    REPORT.setdefault("notes", {})["world districts"] = {"features": len(out), "countries": int(w.shapeGroup.nunique())}
+    return out
 
 
 def build_taluk(args):
@@ -221,19 +287,100 @@ def build_taluk(args):
                              "code": t.subdt_lgd.fillna(0).astype(int)}, geometry=t.geometry, crs=4326)
 
 
+def village_part(state: pd.Series) -> pd.Series:
+    part_of = {st: part for part, states in LAYERS["village"].get("parts", {}).items() for st in states}
+    return state.str.upper().map(part_of).fillna("other")
+
+
+def geojsonl(path: Path, keep=None) -> gpd.GeoDataFrame:
+    """Read line-delimited GeoJSON, only the lines that contain one of `keep` (these files are several GB unpacked)."""
+    props, geoms = [], []
+    with open(path) as f:
+        for line in f:
+            if keep and not any(k in line[:600] for k in keep):
+                continue
+            j = json.loads(line)
+            if j.get("geometry"):
+                props.append(j["properties"])
+                geoms.append(json.dumps(j["geometry"]))
+    return gpd.GeoDataFrame(props, geometry=shapely.from_geojson(geoms), crs=4326)
+
+
+GAP_STATES = ["Himachal Pradesh", "Meghalaya", "Manipur", "Mizoram", "Sikkim", "Nagaland"]   # not in the LGD village file
+
+
+def gap_villages(args) -> gpd.GeoDataFrame:
+    """Villages for the states the LGD file lacks: ISRO Bhuvan. Partly covered; Arunachal Pradesh has none."""
+    parts = []
+    want = [g for g in GAP_STATES if args.villages.upper() == "ALL" or g.upper() in args.villages.upper()]
+    if want:
+        g = clean(geojsonl(extract_7z(fetch("bhuvan_villages.geojsonl.7z")), keep=[f'"{x}"' for x in want]))
+        g = g[g.s_name.isin(want)]
+        parts.append(gpd.GeoDataFrame({"name": g.v_name.fillna("").str.replace(r"\s*\(\d+\)\s*$", "", regex=True).map(tidy), "gp": g.gp_name.map(tidy),
+                                       "block": g.b_name.map(tidy), "code": pd.to_numeric(g.v_code, errors="coerce").fillna(0).astype(int),
+                                       "gpc": pd.to_numeric(g.gp_code, errors="coerce").fillna(0).astype(int)}, geometry=g.geometry.values, crs=4326))
+    if args.villages.upper() == "ALL" or "JAMMU" in args.villages.upper():
+        j = clean(geojsonl(extract_7z(fetch("Bhuvan_JK_Villages.geojsonl.7z"))))
+        parts.append(gpd.GeoDataFrame({"name": j.NAME.map(tidy), "gp": "", "block": "", "code": 0, "gpc": 0}, geometry=j.geometry.values, crs=4326))
+    if not parts:
+        return gpd.GeoDataFrame()
+    v = pd.concat(parts, ignore_index=True)
+    # taluk, district and state from the taluk layer, so every layer uses the same names
+    t = gpd.read_parquet(fetch("LGD_Subdistricts.parquet"), columns=["sdtname", "dtname", "stname", "geometry"]).set_crs(4326, allow_override=True)
+    pts = gpd.GeoDataFrame(geometry=v.geometry.representative_point(), crs=4326)
+    j = gpd.sjoin(pts, t, how="left", predicate="within")
+    j = j[~j.index.duplicated()]
+    for col, src in (("taluk", "sdtname"), ("district", "dtname"), ("state", "stname")):
+        v[col] = j[src].map(tidy)
+    v = v[(v["state"] != "") & (v["name"] != "")].reset_index(drop=True)
+    v["_part"] = village_part(v["state"])
+    v["alt"] = ""
+    REPORT.setdefault("notes", {})["villages from Bhuvan"] = v["state"].value_counts().to_dict()
+    return v
+
+
 def build_village(args):
-    cols = ["vilname11", "vilnam_soi", "sdtname", "dtname", "stname", "gp_name", "block_name", "vil_lgd", "geometry"]
+    cols = ["vilname11", "vilnam_soi", "sdtname", "dtname", "stname", "gp_name", "gp_code", "block_name", "vil_lgd", "geometry"]
     filt = None if args.villages.upper() == "ALL" else [("stname", "in", [s.strip().upper() for s in args.villages.split(",")])]
     v = clean(gpd.read_parquet(fetch("LGD_Villages.parquet"), columns=cols, filters=filt))
     name = v.vilname11.map(tidy)
     soi = v.vilnam_soi.map(tidy)
     name = name.where(name != "", soi)
     alt = soi.where([norm(a) != norm(b) for a, b in zip(soi, name)], "")
-    part_of = {st: part for part, states in LAYERS["village"].get("parts", {}).items() for st in states}
-    return gpd.GeoDataFrame({"name": name, "alt": alt, "taluk": v.sdtname.map(tidy), "district": v.dtname.map(tidy),
-                             "state": v.stname.map(tidy), "gp": v.gp_name.map(tidy), "block": v.block_name.map(tidy),
-                             "code": v.vil_lgd.fillna(0).astype(int),
-                             "_part": v.stname.str.upper().map(part_of).fillna("other")}, geometry=v.geometry, crs=4326)
+    out = gpd.GeoDataFrame({"name": name, "alt": alt, "taluk": v.sdtname.map(tidy), "district": v.dtname.map(tidy),
+                            "state": v.stname.map(tidy), "gp": v.gp_name.map(tidy), "block": v.block_name.map(tidy),
+                            "code": v.vil_lgd.fillna(0).astype(int), "gpc": pd.to_numeric(v.gp_code, errors="coerce").fillna(0).astype(int),
+                            "_part": village_part(v.stname)}, geometry=v.geometry, crs=4326)
+    try:
+        gap = gap_villages(args)
+        if len(gap):
+            gap.loc[gap["code"].isin(set(out["code"])), "code"] = 0   # a shared code would cost the LGD village its stable link
+            out = pd.concat([out, gap[list(out.columns)]], ignore_index=True)
+    except Exception as e:
+        warn(f"villages from Bhuvan: {type(e).__name__}: {e}")
+    if not BUILT.get("no_panchayat"):
+        BUILT["village"] = out
+    return out.drop(columns="gpc")
+
+
+def build_panchayat(args):
+    """Gram panchayats: the villages of each, merged (LGD gives every village its panchayat's code)."""
+    v = BUILT.pop("village", None)
+    if v is None:
+        build_village(args)
+        v = BUILT.pop("village")
+    v = v[(v["gpc"] > 0) & (v["gp"] != "")]
+
+    def merge(g):
+        try:
+            return shapely.coverage_union_all(g.values)
+        except shapely.errors.GEOSException:   # neighbours that overlap
+            return shapely.union_all(g.values)
+    g = v.groupby(["state", "gpc"]).agg(name=("gp", "first"), taluk=("taluk", "first"), district=("district", "first"),
+                                        _part=("_part", "first"), geometry=("geometry", merge)).reset_index()
+    g["geometry"] = [polygonal(x) for x in shapely.make_valid(g["geometry"].values)]
+    g = g[g["geometry"].notna()].rename(columns={"gpc": "code"}).reset_index(drop=True)
+    return gpd.GeoDataFrame(g[["name", "taluk", "district", "state", "code", "_part", "geometry"]], geometry="geometry", crs=4326)
 
 
 def build_ac(args):
@@ -262,11 +409,51 @@ def build_pin(args):
                              "division": p.Division.map(tidy), "circle": p.Circle.map(tidy)}, geometry=p.geometry, crs=4326)
 
 
+def ward_label(name: str, no: str) -> str:
+    no = re.sub(r"\.0$", "", str(no or "").strip())
+    no = "" if no.lower() in ("nan", "none") else no
+    return f"{name} ({no})" if name and no else name or (f"Ward {no}" if no else "")
+
+
 def build_ward(args):
-    w = clean(gpd.read_file(fetch("BBMP.geojson")))
-    return gpd.GeoDataFrame({"name": [f"{tidy(n)} ({no})" for n, no in zip(w.KGISWardName, w.KGISWardNo)],
-                             "city": "Bengaluru (BBMP, 243 wards)",
-                             "code": w.LGD_WardCode.fillna(0).astype(int).astype(str)}, geometry=w.geometry, crs=4326)
+    parts = []
+    for city, path, ncol, kcol, note in CITY_WARDS:
+        try:
+            f = fetch("ward_" + path.replace("/", "_"), f"{WARDS}/{path}")
+            w = clean(gpd.read_file(f, engine="pyogrio", on_invalid="ignore"))
+            blank = pd.Series("", index=w.index)
+            names, nos = w[ncol].map(tidy) if ncol else blank, w[kcol].astype(str) if kcol else blank
+            labels = [ward_label(n, k) for n, k in zip(names, nos)]
+            code = w["LGD_WardCode"].fillna(0).astype(int) if "LGD_WardCode" in w else [hash_code(f"{city}|{x}") for x in labels]
+            parts.append(gpd.GeoDataFrame({"name": labels, "city": city, "note": note, "code": code},
+                                          geometry=shapely.force_2d(w.geometry.values), crs=4326))
+        except Exception as e:   # one city's file failing must not drop the others
+            warn(f"wards {city}: {type(e).__name__}: {e}")
+    if not parts:
+        raise RuntimeError("no ward data")
+    out = pd.concat(parts, ignore_index=True)
+    REPORT.setdefault("notes", {})["wards"] = out["city"].value_counts().to_dict()
+    return out
+
+
+def build_zip(args):
+    """ZIP code areas in the USA: Census ZIP Code Tabulation Areas of 2010 (public domain)."""
+    parts = []
+    for st in US_STATES:
+        try:
+            z = gpd.read_file(fetch(f"zcta_{st}.geojson", f"{ZIPS}/{st}_zip_codes_geo.min.json"), columns=["ZCTA5CE10"], engine="pyogrio")
+            z["geometry"] = shapely.simplify(z.geometry.values, 0.0003, preserve_topology=True)
+            parts.append(gpd.GeoDataFrame({"name": z.ZCTA5CE10.astype(str), "state": st[3:].replace("_", " ").title().replace(" Of ", " of ")},
+                                          geometry=z.geometry.values, crs=4326))
+        except Exception as e:
+            warn(f"zip {st}: {type(e).__name__}: {e}")
+    z = clean(pd.concat(parts, ignore_index=True))
+    twice = z["name"].duplicated(keep=False)   # areas that cross a state line come in one piece per state
+    if twice.any():
+        z = pd.concat([z[~twice], z[twice].dissolve(by="name", aggfunc="first", as_index=False)], ignore_index=True)
+    z["country"] = "United States of America"
+    z["code"] = z["name"].astype(int)
+    return z[["name", "state", "country", "code", "geometry"]]
 
 
 def mr_url(layer: str, fields: list) -> str:
@@ -613,7 +800,7 @@ def build_postal(args):
 
 
 BUILDERS = {"country": build_country, "state": build_state, "district": build_district, "taluk": build_taluk,
-            "village": build_village, "ac": build_ac, "pc": build_pc, "pin": build_pin, "police": build_police, "ward": build_ward,
+            "village": build_village, "panchayat": build_panchayat, "ac": build_ac, "pc": build_pc, "pin": build_pin, "zip": build_zip, "police": build_police, "ward": build_ward,
             "sea": build_sea, "rail": build_rail, "airport": build_airport, "postal": build_postal}
 CORE = {"country", "state", "district", "taluk"}
 
@@ -646,7 +833,7 @@ def write_geojsonl(gdf: gpd.GeoDataFrame, path: Path):
             recs = chunk[props].to_dict("records")
             zooms = chunk[zcols].to_dict("records") if zcols else [{}] * len(chunk)
             for g, r, z in zip(geoms, recs, zooms):
-                p = {k: v for k, v in r.items() if v not in ("", None)}
+                p = {k: v for k, v in r.items() if v not in ("", None) and v == v}
                 tip = ',"tippecanoe":' + json.dumps({k[1:]: int(v) for k, v in z.items()}) if z else ""
                 f.write('{"type":"Feature","properties":' + json.dumps(p, ensure_ascii=False, separators=(",", ":")) + tip + ',"geometry":' + g + "}\n")
 
@@ -657,9 +844,9 @@ def write_labels(gdf: gpd.GeoDataFrame, path: Path):
     write_geojsonl(pts, path)
 
 
-def tippecanoe(lid: str, src: Path, labels: Path, out: Path, extra: dict | None = None):
+def tippecanoe(lid: str, src: Path, labels: Path, out: Path, extra: dict | None = None, part: str | None = None):
     L = LAYERS[lid]
-    zmin, zmax = L["tiles"]
+    zmin, zmax = L.get("part_tiles", {}).get(part, L["tiles"])
     cmd = ["tippecanoe", "-q", "-f", "-o", str(out), f"-Z{zmin}", f"-z{zmax}",
            "-L", json.dumps({"file": str(src), "layer": lid}),
            "-L", json.dumps({"file": str(labels), "layer": f"{lid}_label"}),
@@ -675,12 +862,15 @@ def write_shapes(lid: str, gdf: gpd.GeoDataFrame):
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
+    if "country" in gdf:   # districts: a file each for India's; the world's 49,000 would not fit
+        gdf = gdf[gdf["country"].isna() | (gdf["country"] == "")]
+    gdf = gdf[[c for c in gdf.columns if not c.startswith("_")]]
     # simplify in proportion to size: ~20 m for a ward, ~60 m for a taluk, ~150 m for a big district
     tol = pd.Series(shapely.area(gdf.geometry.values) ** 0.5 * 0.002).clip(0.0001, 0.002).values  # degrees on purpose
     simp = shapely.set_precision(shapely.simplify(gdf.geometry.values, tol, preserve_topology=True), 1e-5)
     props = [c for c in gdf.columns if c not in ("geometry",)]
     for g, r in zip(shapely.to_geojson(simp), gdf[props].to_dict("records")):
-        p = {k: v for k, v in r.items() if v not in ("", None)}
+        p = {k: v for k, v in r.items() if v not in ("", None) and v == v}
         (out / f"{int(p['fid'])}.json").write_text('{"type":"Feature","properties":' + json.dumps(p, ensure_ascii=False) + ',"geometry":' + g + "}")
 
 
@@ -695,7 +885,7 @@ def search_rows(lid: str, gdf: gpd.GeoDataFrame, part: str | None = None):
     extra = {"pin": "office", "ac": "pc", "airport": "city"}
     keys = [k for k in PARENT_KEYS if (k != "gp" or lid != "village") and not (lid in extra and k == extra[lid])]
     for i, r in enumerate(gdf.drop(columns="geometry").to_dict("records")):
-        parents = [r[k] for k in keys if k in cols and r.get(k)]
+        parents = [r[k] for k in keys if k in cols and r.get(k) and r[k] == r[k]]   # not NaN
         if lid in extra and r.get(extra[lid]):
             parents.insert(0, r[extra[lid]])
         row = {"n": r["name"], "l": lid, "f": int(r["fid"]), ("c" if small else "b"): geo[i], "p": ", ".join(parents)}
@@ -747,7 +937,11 @@ def main():
         if r["l"] not in only:
             rows_by_key[r.get("k") or norm(r["n"])[:3]].append(r)
 
-    for lid in LAYERS:
+    # panchayats are merged from the villages, so they come right after them
+    todo = [l for lid in LAYERS if lid != "panchayat" for l in ([lid, "panchayat"] if lid == "village" and "panchayat" in LAYERS else [lid])]
+    if "panchayat" not in only:
+        BUILT["no_panchayat"] = True
+    for lid in todo:
         if lid not in only:
             continue
         t0 = time.time()
@@ -775,7 +969,7 @@ def main():
                 for name, eg in EXTRA.get(lid, {}).items():
                     extra[name] = CLEAN / f"{key}__{name}.geojsonl"
                     write_geojsonl(eg, extra[name])
-                tippecanoe(lid, src, lab, WEB / "tiles" / f"{key}.pmtiles", extra)
+                tippecanoe(lid, src, lab, WEB / "tiles" / f"{key}.pmtiles", extra, part)
                 sizes[key] = mb(WEB / "tiles" / f"{key}.pmtiles")
                 if sizes[key] > 95:
                     raise RuntimeError(f"{key}.pmtiles is {sizes[key]} MB, over GitHub Pages' ~100 MB file limit")

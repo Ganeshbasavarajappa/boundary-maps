@@ -10,6 +10,7 @@
 
 usage: python pipeline/search_index.py [web/search]
 """
+import gzip
 import hashlib
 import json
 import re
@@ -59,9 +60,14 @@ def skeleton(name: str) -> str:
     return s[:1] + re.sub(r"[aeiouy]", "", s[1:])
 
 
+def read(p: Path):   # plain, or already gzipped by pipeline/pack.py
+    b = p.read_bytes()
+    return json.loads(gzip.decompress(b) if b[:2] == b"\x1f\x8b" else b)
+
+
 def main(folder: str = "web/search"):
     out = Path(folder)
-    shards = {p.stem: json.loads(p.read_text()) for p in sorted(out.glob("*.json")) if not p.stem.startswith("~")}
+    shards = {p.stem: read(p) for p in sorted(out.glob("*.json")) if not p.stem.startswith("~")}
     for p in out.glob("~*.json"):
         p.unlink()
     changed = set()

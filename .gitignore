@@ -8,6 +8,7 @@ __pycache__/
 *.part
 .DS_Store
 web/icons/*.png
+!web/icons/share.png
 web/fonts
 *.log
 tests/fixtures/

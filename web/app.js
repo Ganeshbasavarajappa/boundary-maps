@@ -30,12 +30,13 @@ const VIEWS = [
   { id: 'air', label: 'Airports' },
   { id: 'water', label: 'Rivers, lakes and tanks' },
   { id: 'nature', label: 'Parks, reserves and forests' },
+  { id: 'detail', label: 'House numbers, shops and services' },
   { id: 'terrain', label: 'Terrain and contour lines' },
   { id: '3d', label: '3D: tilt and turn the map' },
   { id: 'history', label: 'Borders in the past (OpenHistoricalMap)' },
 ];
-const LEVELS = ['village', 'taluk', 'district', 'state', 'country'];          // most detailed first
-const ROWS = [...LEVELS, 'ac', 'pc', 'pin', 'postal', 'police', 'ward', 'sea'];
+const LEVELS = ['village', 'panchayat', 'taluk', 'district', 'state', 'country'];          // most detailed first
+const ROWS = [...LEVELS, 'ac', 'pc', 'pin', 'zip', 'postal', 'police', 'ward', 'sea'];
 const POI_LAYERS = ['v_station', 'v_station_all', 'v_airport'];   // tappable symbols: a tap on one opens its details
 const ICON = {
   share: '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.9l7.6-3.8M8.2 13.1l7.6 3.8"/></svg>',
@@ -56,7 +57,10 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('bm.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('bm.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
-async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${r.status} ${url}`); return r.json(); }
+async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${r.status} ${url}`); return readJSON(r); }
+// the site stores its search and shape files gzipped (pipeline/pack.py) to stay under GitHub Pages' size limit; a local build has plain JSON
+async function gunzip(b) { return b[0] === 0x1f && b[1] === 0x8b ? new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) : b; }
+async function readJSON(r) { return JSON.parse(new TextDecoder().decode(await gunzip(new Uint8Array(await r.arrayBuffer())))); }
 
 let CFG, BUILD, LAYERS = [], PLACES = [], map, geo, V = '', SV = '';   // data version; search files' version (+ search index)
 const BY = {}, PM = {}, HEAD = {};
@@ -139,7 +143,10 @@ async function init() {
   if (views.has('history')) yearBar(true);
 
   const q = hashParams();
-  map.once('load', () => openFromHash(q));
+  let opened = false;   // open the linked spot when the map is ready, or after 8 s if some map file never loads (offline)
+  const open = () => { if (!opened) { opened = true; openFromHash(q); } };
+  map.once('load', open);
+  setTimeout(open, 8000);
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || new URLSearchParams(location.search).has('sw'))) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
@@ -320,6 +327,19 @@ function viewLayers(sat, hasContours) {
     layout: { 'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']], 'text-font': FONT, 'text-size': 11.5, 'text-max-width': 8,
       'symbol-sort-key': ['coalesce', ['get', 'rank'], 99] },
     paint: { 'text-color': sat ? '#dcfce7' : '#166534', 'text-halo-color': halo, 'text-halo-width': 1.5 } });
+
+  // house numbers, shops and services (OpenStreetMap)
+  const poiName = ['coalesce', ['get', 'name_en'], ['get', 'name'], ''];
+  lay('labels', 'detail', { id: 'poi_dot', type: 'circle', 'source-layer': 'poi', minzoom: 15,
+    paint: { 'circle-radius': z(15, 2, 18, 4), 'circle-stroke-color': '#fff', 'circle-stroke-width': 1,
+      'circle-color': ['match', ['get', 'class'], ['hospital', 'pharmacy', 'doctors', 'clinic', 'dentist'], '#dc2626', ['school', 'college', 'library'], '#7c3aed',
+        ['bus', 'railway', 'fuel', 'parking'], '#1d4ed8', ['police', 'fire_station', 'town_hall', 'post', 'bank', 'atm'], '#0f766e', '#c2410c'] } });
+  lay('labels', 'detail', { id: 'poi_name', type: 'symbol', 'source-layer': 'poi', minzoom: 15.5, filter: ['!=', poiName, ''],
+    layout: { 'text-field': poiName, 'text-font': FONT, 'text-size': 11, 'text-anchor': 'top', 'text-offset': [0, 0.5], 'text-max-width': 8, 'symbol-sort-key': ['coalesce', ['get', 'rank'], 99] },
+    paint: { 'text-color': sat ? '#fff' : '#374151', 'text-halo-color': halo, 'text-halo-width': 1.4 } });
+  lay('labels', 'detail', { id: 'housenumber', type: 'symbol', 'source-layer': 'housenumber', minzoom: 17,
+    layout: { 'text-field': ['get', 'housenumber'], 'text-font': FONT, 'text-size': 11 },
+    paint: { 'text-color': sat ? '#fff' : '#6b7280', 'text-halo-color': halo, 'text-halo-width': 1.2 } });
 
   // roads: expressways and national / state highways with their numbers (OpenStreetMap ref, e.g. NH48, SH17)
   const major = cls('motorway', 'trunk', 'primary', 'secondary');
@@ -626,9 +646,7 @@ function omtURL(z, x, y) {
 async function omtTile(z, x, y) {
   const r = await fetch(await omtURL(z, x, y));
   if (!r.ok) return null;
-  let b = new Uint8Array(await r.arrayBuffer());
-  if (b[0] === 0x1f && b[1] === 0x8b) b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-  return b;
+  return gunzip(new Uint8Array(await r.arrayBuffer()));
 }
 const HAZARDS = {   // most serious first
   bridge: ['Bridge under construction', 'OpenStreetMap marks a bridge here as unfinished. It may end suddenly: don’t cross it, even if a route tells you to.'],
@@ -826,7 +844,7 @@ async function showHere(ll, opts = {}) {
   // road warnings and protected areas (OpenStreetMap tile under the spot), read alongside the borders
   const envP = surroundings(ll, map ? map.getZoom() : 16).catch(e => { console.warn('surroundings', e); return null; });
   const hits = await lookup(ll.lng, ll.lat);
-  const post = await nearestPostal(ll, hits.country?.props.iso2).catch(() => null);
+  const post = hits.zip ? null : await nearestPostal(ll, hits.country?.props.iso2).catch(() => null);   // the USA has ZIP code areas
   if (post) hits.postal = { id: post.id, key: post.key, lng: post.lng, lat: post.lat, props: { ...post.props, km: post.d } };
   if (opts.mine && hits.country) store.set('country', { iso2: hits.country.props.iso2, name: hits.country.props.name });   // for SOS
   if (my !== sheetSeq) return;
@@ -860,20 +878,21 @@ async function showHere(ll, opts = {}) {
 const shownRows = h => ROWS.filter(id => h.hits[id] && !(id === 'sea' && h.land));
 
 function chainText(id, p) {
-  const parts = { village: [p.taluk, p.district, p.state], taluk: [p.district, p.state], district: [p.state], state: [p.country] }[id] || [];
-  const words = { village: 'Village', taluk: 'Taluk / tehsil', district: 'District', state: 'State', country: 'Country' };
+  const parts = { village: [p.taluk, p.district, p.state], panchayat: [p.taluk, p.district, p.state], taluk: [p.district, p.state], district: [p.state, p.country], state: [p.country] }[id] || [];
+  const words = { village: 'Village', panchayat: 'Gram panchayat', taluk: 'Taluk / tehsil', district: p.country ? 'District or county' : 'District', state: 'State', country: 'Country' };
   return [words[id] || BY[id]?.label, parts.filter(Boolean).join(', ')].filter(Boolean).join(' in ');
 }
 
 function rowHTML(id, h) {
   const L = BY[id], p = h.props, extra = [];
   if (id === 'village') {
-    if (p.gp) extra.push(`Gram panchayat: ${p.gp}`);
+    if (p.gp && !here?.hits.panchayat) extra.push(`Gram panchayat: ${p.gp}`);
     if (p.block) extra.push(`Block: ${p.block}`);
     if (p.alt) extra.push(`Survey of India name: ${p.alt}`);
   }
   if (id === 'ac' && p.pc) extra.push(`Lok Sabha: ${p.pc}`);
   if (id === 'pin' && p.office) extra.push(p.office);
+  if (id === 'zip') extra.push('Area as drawn for the 2010 census; ZIP codes have changed in places since');
   if (id === 'postal') {
     extra.push([p.place, p.region].filter(Boolean).join(', '));
     extra.push(`Nearest postal code, about ${Math.max(1, Math.round(p.km))} km away`);
@@ -881,16 +900,31 @@ function rowHTML(id, h) {
   }
   if (id === 'ward' && p.city) extra.push(p.city);
   if (p.note) extra.push(p.note);
-  return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc({ sea: 'Sea zone', postal: 'Postal code' }[id] || L.label)}</span>
+  return `<div class="row"><span class="k"><i style="background:${L.color}"></i>${esc({ sea: 'Sea zone', postal: 'Postal code', zip: 'ZIP code area', ward: 'City ward', district: p.country ? 'District / county' : 'District' }[id] || L.label)}</span>
     <span class="v" data-show="${h.key}:${h.id}" role="button" tabindex="0">${esc(p.name)}${extra.length ? `<small>${esc(extra.join(' · '))}</small>` : ''}</span>
-    ${L.export ? `<button class="dl" data-dl="${id}:${h.id}:kml" aria-label="Download ${esc(L.label)} boundary as KML">KML</button>` : ''}</div>`;
+    ${L.export && !(id === 'district' && p.country) ? `<button class="dl" data-dl="${id}:${h.id}:kml" aria-label="Download ${esc(L.label)} boundary as KML">KML</button>` : ''}</div>`;
 }
 
+// official land-record (Record of Rights) portals: link out only. Arunachal Pradesh, Meghalaya, Mizoram and Nagaland have none.
+const LAND = { andhrapradesh: ['Meebhoomi', 'meebhoomi.ap.gov.in'], assam: ['Dharitree', 'ilrms.assam.gov.in'], bihar: ['Bihar Bhumi', 'biharbhumi.bihar.gov.in'],
+  chhattisgarh: ['Bhuiyan', 'bhuiyan.cg.nic.in'], goa: ['DSLR Goa', 'dslr.goa.gov.in'], gujarat: ['AnyRoR', 'anyror.gujarat.gov.in'], haryana: ['Jamabandi', 'jamabandi.nic.in'],
+  himachalpradesh: ['HimBhoomi', 'himbhoomilmk.nic.in'], jharkhand: ['Jharbhoomi', 'jharbhoomi.jharkhand.gov.in'], karnataka: ['Bhoomi', 'landrecords.karnataka.gov.in'],
+  kerala: ['ReLIS', 'revenue.kerala.gov.in'], madhyapradesh: ['MP Bhulekh', 'webgis2.mpbhulekh.gov.in'], maharashtra: ['Mahabhulekh', 'bhulekh.mahabhumi.gov.in'],
+  manipur: ['Loucha Pathap', 'louchapathap.nic.in'], odisha: ['Bhulekh Odisha', 'bhulekh.ori.nic.in'], punjab: ['Jamabandi', 'jamabandi.punjab.gov.in'],
+  rajasthan: ['Apna Khata', 'apnakhata.rajasthan.gov.in'], sikkim: ['ILRMS', 'ilrms.sikkim.gov.in'], tamilnadu: ['e-Services', 'eservices.tn.gov.in'],
+  telangana: ['Bhu Bharati', 'bhubharati.telangana.gov.in'], tripura: ['e-Jami', 'jami.tripura.gov.in'], uttarpradesh: ['UP Bhulekh', 'upbhulekh.gov.in'],
+  uttarakhand: ['Bhulekh', 'bhulekh.uk.gov.in'], westbengal: ['Banglarbhumi', 'banglarbhumi.gov.in'], andaman: ['Dweep Bhoomi', 'dweepbhoomi.andamannicobar.gov.in'],
+  chandigarh: ['Jamabandi', 'revenue.chd.gov.in'], dadra: ['SUGAM', 'sugam.dddgov.in'], delhi: ['Bhu-lekh', 'dlrc.delhi.gov.in'],
+  jammu: ['Revenue Department', 'jkrevenue.nic.in'], ladakh: ['Ladakh Land Records', 'landrecords.ladakh.gov.in'], puducherry: ['Nilamagal', 'nilamagal.py.gov.in'] };
+function landRecords(state) {
+  const n = norm(state);
+  return LAND[n] || LAND[Object.keys(LAND).find(k => ['andaman', 'dadra', 'delhi', 'jammu'].includes(k) && n.includes(k))] || null;
+}
 function renderHere() {
   const { ll, hits } = here;
   const top = LEVELS.find(id => hits[id]);
   const inKA = /karnataka/i.test(hits.state?.props.name || '');
-  const saved = isSaved(ll);
+  const saved = isSaved(ll), land = isIndia(hits) ? landRecords(hits.state?.props.name) : null;
   const where = top ? chainText(top, hits[top].props)
     : hits.sea ? (hits.sea.props.country ? `Sea · ${hits.sea.props.country}` : 'International waters')
     : 'No boundary data for this spot';
@@ -906,7 +940,8 @@ function renderHere() {
       <button data-act="share">${ICON.share}Share</button>
       <button data-act="save" aria-pressed="${saved}">${ICON.star}${saved ? 'Saved' : 'Save'}</button>
       <a href="https://www.google.com/maps/search/?api=1&query=${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}" target="_blank" rel="noopener">${ICON.pin}Google Maps</a>
-      ${inKA ? `<a href="https://landrecords.karnataka.gov.in/" target="_blank" rel="noopener">${ICON.doc}Land records (Bhoomi)</a>` : ''}
+      ${land ? `<a href="https://${land[1]}/" target="_blank" rel="noopener">${ICON.doc}Land records (${esc(land[0])})</a>` : ''}
+      <a href="https://www.mapillary.com/app/?lat=${ll.lat.toFixed(6)}&lng=${ll.lng.toFixed(6)}&z=17" target="_blank" rel="noopener">${ICON.pin}Street photos (Mapillary)</a>
       <a href="${esc(issueURL())}" target="_blank" rel="noopener">${ICON.flag}Report a wrong border</a>
       <a href="https://www.openstreetmap.org/note/new#map=18/${ll.lat.toFixed(5)}/${ll.lng.toFixed(5)}" target="_blank" rel="noopener">${ICON.pin}Add a missing road or place</a>
     </div>
@@ -918,7 +953,7 @@ function renderHere() {
 /* a single boundary, opened from search, a shared link or a row tap */
 async function openFeature(id, fid, row, opts = {}) {
   const my = ++sheetSeq;
-  const L = BY[id], key = row?.v ? `${id}--${row.v}` : (opts.key || L.keys[0]);
+  const L = BY[id], asked = row?.v ? `${id}--${row.v}` : opts.key, key = L.keys.includes(asked) ? asked : L.keys[0];   // older links don't name the part
   select(key, fid);
   let f = null;
   if (L.export) { try { f = await getJSON(`shapes/${id}/${fid}.json?v=${V}`); } catch { /* no shape file */ } }
@@ -939,7 +974,7 @@ async function openFeature(id, fid, row, opts = {}) {
     <div class="sh-sub">${esc(L.label)}${parents ? ' in ' + esc(parents) : ''}</div>
     <div class="actions">
       <button data-act="share-sel">${ICON.share}Share</button>
-      ${L.export ? `<button data-dl="${id}:${fid}:kml">${ICON.down}KML (Google Earth)</button><button data-dl="${id}:${fid}:geojson">${ICON.down}GeoJSON</button>` : ''}
+      ${f ? `<button data-dl="${id}:${fid}:kml">${ICON.down}KML (Google Earth)</button><button data-dl="${id}:${fid}:geojson">${ICON.down}GeoJSON</button>` : ''}
     </div>
     <div class="note">Tap anywhere inside to see the village, taluk, constituency and more for that spot.</div>`);
 }
@@ -988,7 +1023,7 @@ async function download(id, fid, fmt) {
 const shards = new Map();
 function shard(key) {
   if (!shards.has(key)) shards.set(key, fetch(`search/${encodeURIComponent(key)}.json?v=${SV}`)
-    .then(r => (r.ok ? r.json() : r.status === 404 ? [] : Promise.reject(new Error(r.status)))).catch(() => { shards.delete(key); return []; }));
+    .then(r => (r.ok ? readJSON(r) : r.status === 404 ? [] : Promise.reject(new Error(r.status)))).catch(() => { shards.delete(key); return []; }));
   return shards.get(key);
 }
 // coordinates, Plus Codes (short ones near the map, or followed by a place: "XH9C+7R Bengaluru"), MGRS and DIGIPIN
@@ -1016,7 +1051,7 @@ const head3 = s => [...s].slice(0, 3).join('');   // a shard key: the first 3 ch
 const sounds = new Map();
 function soundShard(key) {   // a missing file (no names with that start) is remembered as empty; a failed fetch is tried again
   if (!sounds.has(key)) sounds.set(key, fetch(`search/${encodeURIComponent('~' + key)}.json?v=${SV}`)
-    .then(r => (r.ok ? r.json() : r.status === 404 ? {} : Promise.reject(new Error(r.status)))).catch(() => { sounds.delete(key); return {}; }));
+    .then(r => (r.ok ? readJSON(r) : r.status === 404 ? {} : Promise.reject(new Error(r.status)))).catch(() => { sounds.delete(key); return {}; }));
   return sounds.get(key);
 }
 async function soundAlike(q, filters, seen) {   // rows whose names sound like q: _sound 1 = the whole name, 2 = its start
@@ -1070,9 +1105,10 @@ async function search(text) {
   // as the city it serves ("Bengaluru" for HAL Airport) must not push the districts down.
   for (const r of await soundAlike(first, filters, seen).catch(() => [])) out.push(r);
   const place = r => BY[r.l]?.kind === 'place', code = r => r.d && place(r) && /^[A-Z0-9]{2,5}$/.test(r.n);
-  const LEVEL = { country: 0, state: 0, district: 0, taluk: 1, village: 3.5 };
+  const LEVEL = { country: 0, state: 0, district: 0, taluk: 1, panchayat: 3.5, village: 3.5 };
+  const level = r => (place(r) ? 3.5 : r.l === 'district' && r.i ? 2.5 : LEVEL[r.l] ?? 2);   // districts outside India (i: 1): 48,000 of them must not bury India's places
   const match = r => (r._sound ? (r._sound === 1 ? 1.5 : 3) : r._n === nq && !(r.d && place(r) && !code(r)) ? 0 : 1.5);
-  const score = r => (!r._sound && r._n === nq && code(r) ? -1 : match(r) + (place(r) ? 3.5 : LEVEL[r.l] ?? 2));
+  const score = r => (!r._sound && r._n === nq && code(r) ? -1 : match(r) + level(r));
   out.sort((a, b) => score(a) - score(b) || !!a._sound - !!b._sound || order[a.l] - order[b.l] || (a.i ?? 0) - (b.i ?? 0)
     || a.n.length - b.n.length || far(a) - far(b) || a.n.localeCompare(b.n));
   return out.slice(0, 40);
@@ -1478,7 +1514,7 @@ function exportRoute(fmt) {
   if (fmt === 'kml') return saveBlob(new Blob([kmlLine(route.pts, route.name)], { type: 'application/vnd.google-earth.kml+xml' }), `${fileSafe(route.name)}.kml`);
   saveBlob(new Blob([gpxOf(route.pts, route.ptHs, route.name)], { type: 'application/gpx+xml' }), `${fileSafe(route.name)}.gpx`);
 }
-const ALONG = { country: 'Countries', state: 'States / provinces', district: 'Districts', taluk: 'Taluks / tehsils', village: 'Villages' };
+const ALONG = { country: 'Countries', state: 'States / provinces', district: 'Districts', taluk: 'Taluks / tehsils', panchayat: 'Gram panchayats', village: 'Villages' };
 async function routeSheet(pts, name = 'Your route') {
   if (pts.length < 2) return toast('Add at least two points, or open a GPX or KML file');
   const my = ++sheetSeq, fmt = m => Math.round(m).toLocaleString('en-IN');
@@ -1641,6 +1677,10 @@ async function saveArea(plan, old) {
     tick(60);
     // OpenStreetMap tiles, zoom 0 to 14 (at most 50 MB: a city's tiles are big)
     await pool(tilesIn(plan.b, 0, 14), 4, async ([z, x, y]) => { if (!sig.aborted) { await keep(await omtURL(z, x, y), omtKey(z, x, y), 'application/x-protobuf', true); tick(); } });
+    // every border file's header, also of those outside the area: without it the map can't finish starting offline
+    const near = new Set(plan.borders.map(B => B.key));
+    await pool([...LAYERS, ...PLACES].flatMap(L => L.keys).filter(k => !near.has(k)), 6, k =>
+      new pmtiles.PMTiles(new KeepSource(PM[k].source.getKey(), cache, n => { saving.bytes += n; })).getHeader().catch(() => { saving.failed++; }));
     // borders: the byte ranges the map reads, and the place names in the area (for search)
     const names = new Set();
     for (const B of plan.borders) {
@@ -1795,8 +1835,7 @@ async function histAt(ll, y) {   // the areas containing the spot on 31 December
   const t = MVT.tileAt(ll.lng, ll.lat, 10), r = await fetch((await ohmAdmin).replace('{z}', 10).replace('{x}', t.x).replace('{y}', t.y));
   if (r.status === 404 || r.status === 204) return [];
   if (!r.ok) throw new Error(r.status);
-  let b = new Uint8Array(await r.arrayBuffer());
-  if (b[0] === 0x1f && b[1] === 0x8b) b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const b = await gunzip(new Uint8Array(await r.arrayBuffer()));
   const at = y + 0.999, seen = new Set();
   return MVT.hitsIn(MVT.decode(b, 'boundaries', 3), t).map(h => h.props)
     .filter(p => p.name && (p.start_decdate ?? -1e6) <= at && at < (p.end_decdate ?? 1e6))
@@ -1863,7 +1902,7 @@ function aboutPanel() {
   const counts = BUILD.counts || {};
   const n = id => (counts[id] ? Number(counts[id]).toLocaleString('en-IN') : null);
   openPanel(`<h2>Boundary Maps</h2>
-    <p>Borders that change as you zoom: country, state, district, taluk and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits, Bengaluru wards and sea borders. Tap anywhere, on land or at sea, to see every jurisdiction for that spot and its height above sea level.</p>
+    <p>Borders that change as you zoom: country, state, district, taluk, gram panchayat and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits, wards of 23 Indian cities, US ZIP code areas and sea borders. Tap anywhere, on land or at sea, to see every jurisdiction for that spot and its height above sea level.</p>
     <p>Map views (Layers button) show every road with highway numbers, railways and stations worldwide, airports worldwide, rivers and lakes, and terrain with contour lines and 3D. Tap a station or airport for its details. Outside India, the sheet shows the nearest postal code.</p>
     <p>Anywhere in the world, the sheet warns about roads and bridges under construction, fords and closed roads nearby, says when a spot is inside a national park or other protected area, and gives the spot's Plus Code, UTM and MGRS grid references (and DIGIPIN in India). Search accepts any of these, or coordinates, and copes with other spellings and old names (Tumkur, Bangalore, Belgaum). <b>Trek planner</b>: with the measure tool, tap out a route or open a GPX, KML or GeoJSON file, then Profile shows its climb, an elevation profile, walking time, the villages, taluks and districts it passes through, protected areas and road warnings along it, and saves it as GPX or KML. <b>Borders in the past</b> (Layers): pick a year to see the borders of the time from OpenHistoricalMap, and tap to see what a spot belonged to then. <b>Offline</b> (Layers): save the area on screen to use its borders, roads, heights and search without a connection. <b>SOS</b> finds you by GPS and shows the local emergency numbers, with a message about where you are to send by SMS or WhatsApp.</p>
     <p>Roads, railways and places come from OpenStreetMap, which volunteers keep up to date. If a road is missing, use “Add a missing road or place” in the sheet: it leaves a note on OpenStreetMap at that spot for volunteer mappers. Once someone maps it, it appears here after the next map update.</p>
@@ -1877,12 +1916,33 @@ function aboutPanel() {
       <li>Location codes: Plus Codes (Open Location Code, Apache 2.0); DIGIPIN, India Post (Apache 2.0)</li></ul>
     <p>India's outline follows the Survey of India. Borders are indicative and must not be used for legal purposes. Data updated ${esc((BUILD.built || '').slice(0, 10) || '—')}.</p>
     <h3>Help improve it</h3>
-    <p><a href="https://github.com/${REPO}" target="_blank" rel="noopener">Source code and data pipeline on GitHub</a> · <a href="https://github.com/${REPO}/issues/new" target="_blank" rel="noopener">Report a problem</a></p>`);
+    <p><a href="https://github.com/${REPO}" target="_blank" rel="noopener">Source code and data pipeline on GitHub</a> · <a href="https://github.com/${REPO}/issues/new" target="_blank" rel="noopener">Report a problem</a> · <a href="privacy.html">Privacy</a></p>`);
 }
 function savedPanel() {
   const list = store.get('saved', []);
   openPanel(`<h2>Saved places</h2>${list.length ? list.map((s, i) => `<label style="justify-content:space-between"><a href="#" data-go="${i}">${esc(s.name)}<br><small style="color:var(--muted)">${esc(s.sub || '')}</small></a><button class="icon" data-del="${i}" aria-label="Remove ${esc(s.name)}"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></label>`).join('')
-    : '<p>Nothing saved yet. Tap a spot on the map, then <b>Save</b>.</p>'}<p class="note">Saved on this device only.</p>`);
+    : '<p>Nothing saved yet. Tap a spot on the map, then <b>Save</b>.</p>'}<div class="actions">${list.length ? `<button data-saved="export">${ICON.down}Save to a file</button>` : ''}<button data-saved="import">${ICON.doc}Add from a file</button></div>
+    <p class="note">Saved on this device only. To move them to another phone or computer, save them to a file here and add that file there.</p>`);
+}
+function exportSaved() {   // GeoJSON, so other map apps can read it too
+  const features = store.get('saved', []).map(s => ({ type: 'Feature', properties: { name: s.name, sub: s.sub || '', t: s.t }, geometry: { type: 'Point', coordinates: [s.lng, s.lat] } }));
+  saveBlob(new Blob([JSON.stringify({ type: 'FeatureCollection', features })], { type: 'application/geo+json' }), 'boundary-maps-saved-places.geojson');
+}
+async function importSaved(file) {
+  if (!file) return;
+  let fs = [];
+  try { fs = JSON.parse(await file.text()).features || []; } catch { /* not JSON */ }
+  const list = store.get('saved', []), before = list.length;
+  for (const f of Array.isArray(fs) ? fs : []) {
+    const [lng, lat] = f?.geometry?.type === 'Point' ? f.geometry.coordinates : [];
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
+    if (list.some(s => Math.abs(s.lat - lat) < 1e-5 && Math.abs(s.lng - lng) < 1e-5)) continue;
+    list.push({ name: String(f.properties?.name || 'Saved place').slice(0, 120), sub: String(f.properties?.sub || '').slice(0, 200), lat, lng, t: +f.properties?.t || Date.now() });
+  }
+  store.set('saved', list.slice(0, 200));
+  const n = Math.min(list.length, 200) - before;
+  toast(n > 0 ? `Added ${n} place${n === 1 ? '' : 's'}` : fs.length ? 'Those places are saved already' : 'No places found in that file');
+  savedPanel();
 }
 const isSaved = ll => store.get('saved', []).some(s => Math.abs(s.lat - ll.lat) < 1e-5 && Math.abs(s.lng - ll.lng) < 1e-5);
 function toggleSave() {
@@ -1961,9 +2021,10 @@ function bindEarly() {
       const [key, fid] = show.dataset.show.split(':'), id = key.split('--')[0];
       select(key, +fid);
       if (!map) return;
-      if (BY[id].export) getJSON(`shapes/${id}/${fid}.json?v=${V}`).then(f => { const b = bboxOf(f.geometry); map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: fitPad(), maxZoom: 13 }); }).catch(() => {});
+      const go = () => { if (here) map.easeTo({ center: here.ll, zoom: Math.max(map.getZoom(), Math.min(BY[id].minzoom + 2.5, 14)) }); };
+      if (BY[id].export && key !== 'district--world') getJSON(`shapes/${id}/${fid}.json?v=${V}`).then(f => { const b = bboxOf(f.geometry); map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: fitPad(), maxZoom: 13 }); }).catch(go);
       else if (id === 'postal' && here?.hits.postal) map.easeTo({ center: [here.hits.postal.lng ?? here.ll.lng, here.hits.postal.lat ?? here.ll.lat], zoom: Math.max(map.getZoom(), 13) });
-      else if (here) map.easeTo({ center: here.ll, zoom: Math.max(map.getZoom(), Math.min(BY[id].minzoom + 2.5, 14)) });
+      else go();
       if (!visible.has(id)) setVisible(id, true);
     }
     if (dl) { const [id, fid, fmt] = dl.dataset.dl.split(':'); download(id, +fid, fmt); }
@@ -1995,6 +2056,7 @@ function bindUI() {
   $('#mUndo').onclick = () => { mPts.pop(); drawMeasure(); };
   $('#mClear').onclick = () => { mPts = []; mRoute = false; mName = null; drawMeasure(); };
   $('#mProfile').onclick = () => routeSheet(mPts.slice(), mRoute ? mName : 'Your route');
+  $('#sFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; importSaved(f); };
   $('#mOpen').onclick = () => $('#mFile').click();
   $('#mFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; openTrackFile(f).catch(err => { console.warn(err); toast('Could not read that file'); }); };
   $('#sheet').addEventListener('pointerdown', scrubProfile);
@@ -2015,6 +2077,9 @@ function bindUI() {
     if (e.target.closest('[data-close]')) return closePanel();
     const area = e.target.closest('[data-area],[data-area-show],[data-area-update],[data-area-del]');
     if (area) return areaAction(area).catch(err => { console.warn(err); toast('That didn’t work: try again'); });
+    const sv = e.target.closest('[data-saved]')?.dataset.saved;
+    if (sv === 'export') return exportSaved();
+    if (sv === 'import') return $('#sFile').click();
     const go = e.target.closest('[data-go]'), del = e.target.closest('[data-del]');
     if (go) { e.preventDefault(); const s = store.get('saved', [])[+go.dataset.go]; closePanel(); map?.flyTo({ center: [s.lng, s.lat], zoom: Math.max(map.getZoom(), 13) }); showHere({ lng: s.lng, lat: s.lat }, { keepView: true }); }
     if (del) { const list = store.get('saved', []); list.splice(+del.dataset.del, 1); store.set('saved', list); savedPanel(); }

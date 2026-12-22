@@ -6,6 +6,13 @@
 <meta name="theme-color" content="#0f172a">
 <meta name="description" content="Open map of borders that change as you zoom: state, district, taluk and village in India, countries and sea borders worldwide. Tap anywhere for every jurisdiction, the height, road warnings, protected areas and the spot's Plus Code, UTM/MGRS and DIGIPIN. SOS shows the local emergency numbers.">
 <title>Boundary Maps — which village, taluk and district am I in?</title>
+<link rel="canonical" href="https://ganeshbasavarajappa.github.io/boundary-maps/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Boundary Maps: which village, taluk and district am I in?">
+<meta property="og:description" content="Tap anywhere to see the village, panchayat, taluk, district, constituency, PIN code and police station. Works worldwide, free, no sign-in.">
+<meta property="og:url" content="https://ganeshbasavarajappa.github.io/boundary-maps/">
+<meta property="og:image" content="https://ganeshbasavarajappa.github.io/boundary-maps/icons/share.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -45,6 +52,7 @@
   <div class="m-row"><button id="yearPrev" aria-label="A year earlier">−</button><input type="range" id="yearRange" min="1600" max="2026" step="1" aria-label="Year"><button id="yearNext" aria-label="A year later">+</button></div>
 </section>
 
+<input type="file" id="sFile" class="vh" tabindex="-1" aria-hidden="true">
 <aside id="panel" class="card" hidden>
   <button class="close icon" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   <div id="panelBody"></div>

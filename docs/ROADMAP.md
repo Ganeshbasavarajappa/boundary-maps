@@ -31,17 +31,16 @@
 - [x] Boundary history slider, worldwide from OpenHistoricalMap (#27)
 - [ ] India's districts at each census, 1941–2001 (#28): India State Stories digitised them, but its site says "All rights reserved" and shares the files on request, and the GitHub copy states no licence. Waiting for permission before using them.
 
+## v1.4 (December 2026): every ticket that open data allows
+- [x] Gram panchayat borders (#1), wards for 23 cities (#4), villages for HP, J&K, Meghalaya, Manipur and parts of Mizoram, Sikkim and Nagaland (#5)
+- [x] Land-record links for 31 states and union territories (#7), districts worldwide (#9)
+- [x] ZIP code areas in the USA (#14), house numbers, shops and a street-photo link (#16), saved places to and from a file (part of #10)
+- [x] Search and shape files are gzipped at deploy time, which makes room under the 1 GB limit
+
 ## Next (each is a GitHub issue)
-1. **Gram panchayat boundaries**: dissolve villages by `gp_code` into a `panchayat` level between taluk and village.
-2. **Block (CD block) boundaries** as an overlay, dissolved from villages by `block_lgd` or from the ramSeraph `blocks` release.
-3. **Karnataka hoblis** from K-GIS (source.coop `ksrsac-gis/hobli/`), shown between taluk and village in Karnataka.
-4. **History mode**: year slider using ramSeraph `historical` district boundaries (1941–2001) and change tables; port the Karnataka 1956–2026 timeline.
-5. **More city wards**: Mumbai, Chennai, Delhi, Hyderabad, Pune, Kolkata, Ahmedabad (datameet `Municipal_Spatial_Data`), plus the new Greater Bengaluru corporations when published.
-6. **Missing villages**: HP, J&K, Sikkim, North-East (ramSeraph `bhuvan_villages` / `Bhuvan_JK_Villages`).
-7. **Local-language names** (Kannada, Hindi, Tamil…) from LGD or Wikidata, shown under the English name and searchable.
-8. **Land-record links per state** (Bhulekh portals), shown in the sheet for that state.
-9. **Offline**: cache the tiles of an area you choose, for field use without signal.
-10. **World level 2+**: geoBoundaries ADM2 (districts/counties) worldwide, with search (#9).
-13. **Postal codes outside India** (#14), **city wards worldwide** (#15), **street-level detail** (#16).
-11. **Accounts and community corrections** (optional backend, e.g. Supabase): sync saved places across devices and review boundary reports.
-12. **Performance**: measure first load on a slow 4G phone and trim what loads first.
+1. **Local-language names** (#6): Wikidata or Overture; needs a look at what they cover.
+2. **City wards worldwide** (#15): Overture divisions.
+3. **Accounts and sync** (#10): needs the owner's Supabase project.
+4. **Karnataka hoblis** (#2) and **census-year districts** (#28): need permission from K-GIS and India State Stories.
+5. **Villages of Arunachal Pradesh**, and the gaps in Nagaland, Mizoram and Sikkim: no open source found yet.
+6. **Going live**: see [LAUNCH.md](LAUNCH.md).

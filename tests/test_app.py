@@ -126,6 +126,7 @@ async def sheet_at(pg, at, wait_height=True):
 async def main():
     OUT.mkdir(exist_ok=True)
     subprocess.run([sys.executable, str(ROOT / "pipeline/search_index.py"), str(ROOT / "web/search")], check=True)   # sound-alike index (deploy step)
+    subprocess.run([sys.executable, str(ROOT / "pipeline/pack.py"), str(ROOT / "web")], check=True)   # gzip, as deployed
     srv = subprocess.Popen([sys.executable, str(ROOT / "pipeline/serve.py"), str(PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.5)
     try:
@@ -289,6 +290,27 @@ async def main():
             await pg.wait_for_timeout(3500)
             await pg.screenshot(path=OUT / "parks.png")
             check(pixels(OUT / "parks.png", (21, 128, 61), 50) > 150, "the parks view outlines the national park")
+            # panchayats, wards of other cities, world districts, ZIP areas, land records, moving saved places
+            t = await sheet_at(pg, "13.04821,78.16788")
+            check("Gram panchayat" in t and "Land records (Bhoomi)" in t and "Street photos" in t, f"a Karnataka village shows its panchayat and land records: {t[:200]!r}")
+            t = await sheet_at(pg, "28.63000,77.22000")
+            check("City ward" in t and "Land records (Bhu-lekh)" in t, f"Delhi: ward and land records: {t[:260]!r}")
+            t = await sheet_at(pg, "40.75000,-73.99000")
+            check("New York" in t and "District / county" in t and re.search(r"ZIP code area \| 100\d\d", t) is not None and "Nearest postal code" not in t, f"Manhattan: county and ZIP area: {t[:300]!r}")
+            check(await pg.locator('[data-dl^="district:"]').count() == 0, "no KML button for districts without export files")
+            await pg.evaluate("localStorage.setItem('bm.saved', JSON.stringify([{name:'Home <b>x</b>', sub:'s', lat:12.9, lng:77.5, t:1}]))")
+            await pg.click("#sheetClose"); await pg.click("#savedBtn")
+            async with pg.expect_download() as dl:
+                await pg.click('[data-saved="export"]')
+            saved = Path(await (await dl.value).path()).read_bytes()
+            await pg.evaluate("localStorage.removeItem('bm.saved')")
+            await pg.set_input_files("#sFile", files=[{"name": "s.geojson", "mimeType": "application/geo+json", "buffer": saved}])
+            await pg.wait_for_selector("#panel [data-go]", timeout=5000)
+            check("Home <b>x</b>" in await pg.inner_text("#panel"), "saved places move through a file, with names shown as plain text")
+            await pg.set_input_files("#sFile", files=[{"name": "bad.txt", "mimeType": "text/plain", "buffer": b"nope"}])
+            await pg.wait_for_timeout(400)
+            check("No places found" in await pg.inner_text("#toast"), "a file without places says so")
+            await pg.click("#savedBtn")
 
             # trek planner: a GPX route over the test hill (900 m plain, 1,500 m top at 13.37, 77.68)
             def gpx(pts):

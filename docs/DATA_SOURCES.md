@@ -9,12 +9,16 @@ Every dataset must be open, credited in the app (`attribution` in `config/layers
 | State (India) + India outline | Survey of India states (`SOI_States`) | `ramSeraph/indian_admin_boundaries` release `states` | CC0 (attribute DataMeet + Survey of India) | Includes the inter-state disputed areas, labelled "Disputed area (…)" |
 | District | LGD / Bharat Maps (`LGD_Districts`) | release `districts` | CC0 (attribute DataMeet + LGD/NIC) | ~785 districts, LGD codes |
 | Taluk / tehsil | LGD / Bharat Maps (`LGD_Subdistricts`) | release `subdistricts` | CC0 (attribute DataMeet + LGD/NIC) | ~6,470 sub-districts |
+| District / county (other countries) | **geoBoundaries CGAZ** ADM2 | `wmgeolab/geoBoundaries` `releaseData/CGAZ` | CC BY 4.0 | 48,236 areas in 175 countries; cut to India's outline |
+| Gram panchayat | Merged from the villages by LGD panchayat code | (village files) | CC0 | 9% of LGD villages have no panchayat (towns, forests) |
+| Village (states missing from LGD) | ISRO Bhuvan (`bhuvan_villages`, `Bhuvan_JK_Villages`) | release `villages` | CC0 (attribute DataMeet + Bhuvan/NRSC) | Himachal Pradesh, Meghalaya, Manipur, Mizoram, Sikkim, Nagaland, J&K; the last few only in part, Arunachal Pradesh not at all |
+| ZIP code area (USA) | US Census Bureau 2010 ZIP Code Tabulation Areas | `OpenDataDE/State-zip-code-GeoJSON` | Public domain | 2010 areas; some ZIP codes have changed |
 | Village | LGD / Bharat Maps (`LGD_Villages`) | release `villages` | CC0 (attribute DataMeet + LGD/NIC) | 584,615 villages with gram panchayat and block names. Missing in source: HP, J&K, Sikkim, Meghalaya, Mizoram, Manipur, Nagaland, Arunachal Pradesh |
 | Assembly constituency | LGD / Bharat Maps / ECI (`LGD_Assembly_Constituencies`) | release `constituencies` | CC0 (attribute DataMeet + source) | Assam, J&K, Jharkhand, Manipur, Arunachal, Nagaland marked "pre-delimitation" |
 | Lok Sabha constituency | LGD / Bharat Maps / ECI (`LGD_Parliament_Constituencies`) | release `constituencies` | CC0 | |
 | PIN code area | India Post via data.gov.in (`Datagov_Pincode_Boundaries`) | release `postal` | GODL-India | 19,312 PIN areas |
 | Police station limits | K-GIS (Karnataka), TNGIS (Tamil Nadu), TRAC (Telangana), APSAC (Andhra Pradesh), i-Bhugoal (Bihar), GSDL (Delhi), Rajdharaa (Rajasthan) | release `police` | CC0 (attribute DataMeet + state portal) | Other states: not published yet |
-| City ward (Bengaluru) | BBMP 243 wards (2022 delimitation) from K-GIS | `datameet/Municipal_Spatial_Data` `Bangalore/BBMP.geojson` | CC BY-SA 2.5 India | Share-alike applies to this layer |
+| City ward (23 Indian cities) | DataMeet **Municipal Spatial Data**; Bengaluru: BBMP 243 wards from K-GIS; list in `CITY_WARDS` | `datameet/Municipal_Spatial_Data` | CC BY-SA 2.5 India or CC BY 4.0 per city; Hyderabad comes from OpenStreetMap (ODbL) | Share-alike applies. Many are older ward maps; the sheet says so |
 | Sea borders (zones + boundary lines) | Marine Regions **Maritime Boundaries Geodatabase v12** (Flanders Marine Institute, 2023): `eez`, `eez_12nm`, `eez_24nm`, `eez_internal_waters`, `eez_boundaries` | WFS `geo.vliz.be/geoserver/MarineRegions/wfs` (GeoJSON) | CC BY 4.0, cite "Flanders Marine Institute (2023). Maritime Boundaries Geodatabase, version 12. https://doi.org/10.14284/628" | Other countries' zones are cut where they overlap India's SOI outline. Normal baselines (coastlines) are not drawn |
 | Map views: roads, railways, rivers and lakes | OpenStreetMap via OpenFreeMap vector tiles (`tiles.openfreemap.org/planet`, OpenMapTiles schema) | loaded by the browser | ODbL, © OpenStreetMap contributors | Highway numbers are OSM `ref` tags |
 | Terrain, contour lines, 3D, height on tap | Mapterhorn terrain tiles (`tiles.mapterhorn.com/{z}/{x}/{y}.webp`, terrarium, 512 px, z0–12 worldwide) built mainly from Copernicus GLO-30 | loaded by the browser | Copernicus DEM licence (free, attribution: © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 provided under COPERNICUS by the EU and ESA); full list at mapterhorn.com/attribution | Contours are drawn in the browser by `maplibre-contour` 0.2.0 (BSD-3-Clause, from unpkg). Heights are a surface model: they include trees and buildings |
@@ -35,10 +39,9 @@ Every dataset must be open, credited in the app (`attribution` in `config/layers
 Release URL pattern: `https://github.com/ramSeraph/indian_admin_boundaries/releases/download/<tag>/<file>`. Licence notes: https://github.com/ramSeraph/indianopenmaps/blob/main/DATA_LICENSE.md.
 
 ## Candidates for later (see ROADMAP)
-- ramSeraph releases `blocks`, `panchayats`, `urban`, `forests`, `historical` (district boundaries 1941–2001 + change tables 1951–2024).
+- ramSeraph releases `blocks`, `urban`, `forests`. Not `historical`: no licence stated (#28).
 - K-GIS Karnataka hobli and village layers (source.coop `krishnaglodha/ksrsac-gis`; licence to confirm).
-- Ward boundaries for other cities: `datameet/Municipal_Spatial_Data` (CC BY-SA).
-- World: geoBoundaries CGAZ ADM2 and per-country ADM3+ (large; CC BY 4.0 / per boundary).
+- World: geoBoundaries per-country ADM3+ (licence per boundary).
 
 ## Not allowed (and why the map views use OpenStreetMap)
 Google Maps / Google Earth content of any kind, data scraped from map apps, and datasets without a clear licence. Bhoomi / Dishaank land-parcel data is not open: link out, don't copy.
