@@ -1,0 +1,190 @@
+
+##### harvard
+Traceback (most recent call last):
+  File "/usr/lib/python3/dist-packages/requests/models.py", line 976, in json
+    return complexjson.loads(self.text, **kwargs)
+           ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/runner/work/boundary-maps/boundary-maps/probe.py", line 6, in sec
+    try: f()
+         ~^^
+requests.exceptions.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+took 0 s
+
+##### hobli
+200 []
+took 0 s
+
+##### census
+https://www2.census.gov/geo/tiger/GENZ2020/shp/cb_2020_us_zcta520_500k.zip 200 66655314
+took 0 s
+
+##### wikidata
+Traceback (most recent call last):
+  File "/home/runner/work/boundary-maps/boundary-maps/probe.py", line 6, in sec
+    try: f()
+         ~^^
+KeyError: 'search'
+took 0 s
+
+##### overture
+2026-12-16.0
+       column_name                                                                                                                                                                                                                column_type
+0               id                                                                                                                                                                                                                    VARCHAR
+1         geometry                                                                                                                                                                                                      GEOMETRY('OGC:CRS84')
+2          country                                                                                                                                                                                                                    VARCHAR
+3          sources                       STRUCT(property VARCHAR, dataset VARCHAR, license VARCHAR, record_id VARCHAR, update_time VARCHAR, confidence DOUBLE, "between" DOUBLE[], provider VARCHAR, "resource" VARCHAR, "version" VARCHAR)[]
+4          subtype                                                                                                                                                                                                                    VARCHAR
+5      admin_level                                                                                                                                                                                                                    INTEGER
+6            class                                                                                                                                                                                                                    VARCHAR
+7            names  STRUCT("primary" VARCHAR, common MAP(VARCHAR, VARCHAR), rules STRUCT(variant VARCHAR, "language" VARCHAR, perspectives STRUCT("mode" VARCHAR, countries VARCHAR[]), "value" VARCHAR, "between" DOUBLE[], side VARCHAR)[])
+8          is_land                                                                                                                                                                                                                    BOOLEAN
+9   is_territorial                                                                                                                                                                                                                    BOOLEAN
+10          region                                                                                                                                                                                                                    VARCHAR
+11     division_id                                                                                                                                                                                                                    VARCHAR
+12         version                                                                                                                                                                                                                    INTEGER
+13            bbox                                                                                                                                                                 STRUCT(xmin DOUBLE, ymin DOUBLE, xmax DOUBLE, ymax DOUBLE)
+14           theme                                                                                                                                                                                                                    VARCHAR
+15            type                                                                                                                                                                                                                    VARCHAR
+         subtype     class       n    c
+0       locality      land  558123  229
+1   neighborhood      land  325929  198
+2      microhood      land   89794  192
+3      macrohood      land   47459  166
+4         county      land   38932  171
+5     localadmin      land   21505   19
+6         region      land    3931  226
+7         county  maritime     963   45
+8         region  maritime     800   98
+9        country      land     219  219
+10       country  maritime     159  159
+11    dependency      land      53   53
+12    dependency  maritime      52   52
+   country       subtype      n
+0       IN  neighborhood  55530
+1       IE  neighborhood  51337
+2       US  neighborhood  22771
+3       IT     microhood  19995
+4       JP  neighborhood  19967
+5       BR     macrohood  17525
+6       ID  neighborhood  15467
+7       BR  neighborhood  14525
+8       ES     microhood  12398
+9       FR     microhood  12205
+10      DE  neighborhood   9340
+11      RU  neighborhood   8792
+12      TR  neighborhood   8114
+13      ES  neighborhood   8106
+14      EG  neighborhood   7970
+15      FR  neighborhood   7467
+16      AR  neighborhood   7292
+17      NP  neighborhood   6765
+18      PH  neighborhood   6665
+19      NI  neighborhood   6140
+20      TR     macrohood   5896
+21      AT  neighborhood   5194
+22      DE     microhood   4755
+23      ZA  neighborhood   4356
+24      MX  neighborhood   4206
+25      CA  neighborhood   4052
+26      IR  neighborhood   3788
+27      BA  neighborhood   3752
+28      MY  neighborhood   3716
+29      JP     microhood   3450
+30      CO  neighborhood   3133
+31      AR     macrohood   3018
+32      DE     macrohood   2824
+33      RU     microhood   2509
+34      CN     microhood   2503
+35      SA  neighborhood   2371
+36      BR     microhood   2349
+37      PH     microhood   2012
+38      MM     microhood   2008
+39      PL  neighborhood   1978
+40      CN  neighborhood   1975
+41      AU     macrohood   1970
+42      RU     macrohood   1863
+43      BO     microhood   1766
+44      PT     microhood   1690
+45      PL     microhood   1628
+46      VE  neighborhood   1539
+47      AR     microhood   1348
+48      GB  neighborhood   1326
+49      IT  neighborhood   1321
+50      NL  neighborhood   1295
+51      IQ  neighborhood   1226
+52      JO  neighborhood   1181
+53      US     microhood   1171
+54      GR     microhood   1134
+55      PK  neighborhood   1069
+56      MX     microhood   1000
+57      NZ     macrohood    992
+58      US     macrohood    952
+59      KZ  neighborhood    938
+        subtype             ds        lic       n
+0  neighborhood  OpenStreetMap   ODbL-1.0  323770
+1     microhood  OpenStreetMap   ODbL-1.0   89794
+2     macrohood  OpenStreetMap   ODbL-1.0   46467
+3  neighborhood   DadosAbertos    CC0-1.0    2159
+4     macrohood           Linz  CC-BY-4.0     992
+Empty DataFrame
+Columns: [country, primary, subtype, class]
+Index: []
+     k       subtype      n
+0   bn      locality   1258
+1   bn     macrohood    193
+2   bn  neighborhood    116
+3   en      locality  13249
+4   en     macrohood    646
+5   en  neighborhood    481
+6   en        county     63
+7   en     microhood     51
+8   gu      locality    156
+9   hi      locality  27398
+10  hi     macrohood    417
+11  hi  neighborhood    320
+12  hi        county    310
+13  kn      locality  26387
+14  kn  neighborhood    829
+15  kn     macrohood    427
+16  kn     microhood    193
+17  kn        county    140
+18  ml      locality   7645
+19  ml  neighborhood   1663
+20  ml     macrohood   1126
+21  ml     microhood    514
+22  mr      locality   1811
+23  mr  neighborhood    421
+24  mr     macrohood    178
+25  or      locality    761
+26  pa      locality    695
+27  pa        county    156
+28  ta      locality   5631
+29  ta     macrohood    821
+30  ta  neighborhood    528
+31  ta     microhood     97
+32  ta        county     92
+33  te      locality  15170
+34  te  neighborhood    271
+35  te     macrohood    224
+36  te        county     64
+37  ur      locality    875
+38  ur        county    203
+39  ur     macrohood    156
+40  ur  neighborhood     92
+        subtype       n
+0      locality  283911
+1  neighborhood   67411
+2     macrohood    7059
+3     microhood    1571
+4        county     787
+5        region      37
+6       country       1
+Empty DataFrame
+Columns: [subtype, p, kn, en, wikidata]
+Index: []
+took 39 s
