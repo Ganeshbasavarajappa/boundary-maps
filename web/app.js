@@ -973,7 +973,7 @@ async function codeSearch(text) {
   const r = (await search(m[2]))?.find(x => !x.spot);
   const c = r && (r.c || (r.b && [(r.b[0] + r.b[2]) / 2, (r.b[1] + r.b[3]) / 2]));
   const p = c && GEO.parse(m[1], { lng: c[0], lat: c[1] });
-  return p ? { ...p, code: `${m[1].toUpperCase()} ${r.d || r.n}` } : null;
+  return p ? { ...p, code: `${m[1].toUpperCase()} ${m[2].trim()}` } : null;
 }
 const SPOT = { color: '#334155', label: 'Location' };
 async function search(text) {
@@ -997,8 +997,11 @@ async function search(text) {
     if (filters.length) { r._p ||= norm(r.p); if (!filters.every(f => r._p.includes(f))) continue; }
     out.push(r);
   }
-  // exact names first; then by level; stations and airports by importance (i); shorter names; nearest the map
-  out.sort((a, b) => (b._n === nq) - (a._n === nq) || order[a.l] - order[b.l] || (a.i ?? 0) - (b.i ?? 0) || a.n.length - b.n.length
+  // exact names first; then by level; stations and airports by importance (i); shorter names; nearest the map.
+  // For a station or airport, an exact alternate name counts only if it is a code (BLR, VOBG, SBC): an old name or a
+  // keyword such as the city it serves ("Bengaluru" for HAL Airport) must not push the districts down.
+  const exact = r => r._n === nq && !(r.d && BY[r.l]?.kind === 'place' && !/^[A-Z0-9]{2,5}$/.test(r.n));
+  out.sort((a, b) => exact(b) - exact(a) || order[a.l] - order[b.l] || (a.i ?? 0) - (b.i ?? 0) || a.n.length - b.n.length
     || far(a) - far(b) || a.n.localeCompare(b.n));
   return out.slice(0, 40);
 }
@@ -1205,7 +1208,7 @@ function setMeasure(on) {
 }
 
 /* ------------------------------------------------------------------ panels */
-function openPanel(html) { $('#panelBody').innerHTML = html; $('#panel').hidden = false; }
+function openPanel(html) { $('#results').hidden = true; $('#panelBody').innerHTML = html; $('#panel').hidden = false; }   // results sit above panels
 function closePanel() { $('#panel').hidden = true; }
 function openSheet(html) { $('#sheetBody').innerHTML = html; $('#sheet').hidden = false; }
 function closeSheet() { $('#sheet').hidden = true; }

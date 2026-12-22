@@ -13,7 +13,12 @@ URL = "https://raw.githubusercontent.com/google/libphonenumber/master/resources/
 # 112 comes first wherever it works. These countries' own main number comes first instead (used only if the data has it).
 FIRST = {**{cc: "911" for cc in ["US", "CA", "MX", "PH", "SA", "AR", "VE", "EC", "CR", "DO", "UY", "PY", "PA", "HN", "SV"]},
          **{cc: "999" for cc in ["GB", "HK", "MY", "SG", "BD", "AE", "BH", "QA"]},
-         "AU": "000", "NZ": "111", "BR": "190"}
+         "AU": "000", "NZ": "111", "BR": "190",
+         "OM": "9999",   # Royal Oman Police: "Emergency number is 9999, not 112" (Oman Observer)
+         "CO": "123"}    # Línea 123, Colombia's single emergency number (NUSE)
+# national numbers that libphonenumber's emergency data doesn't list yet, each checked against an official source
+ADD = {"HN": ["911"],    # Sistema Nacional de Emergencias 911, created by law in 2015 (La Gaceta 3,828)
+       "NG": ["112"]}    # Nigerian Communications Commission's toll-free national emergency number
 PREFER = ["112"]
 # what each number is for, where we are sure (libphonenumber doesn't say)
 LABELS = {
@@ -28,6 +33,8 @@ LABELS = {
     "TH": {"191": "Police", "199": "Fire", "1669": "Ambulance"}, "SG": {"999": "Police", "995": "Ambulance, fire"},
     "AE": {"999": "Police", "998": "Ambulance", "997": "Fire"}, "EG": {"122": "Police", "123": "Ambulance", "180": "Fire"},
     "NP": {"100": "Police", "101": "Fire", "102": "Ambulance"},
+    "OM": {"9999": "All emergencies"}, "CO": {"123": "All emergencies"}, "HN": {"911": "All emergencies"},
+    "NG": {"112": "All emergencies"},
 }
 COMMON = ["112", "911", "999", "000", "111", "110", "119", "100", "101", "102", "108", "15", "17", "18", "190", "192", "193",
           "997", "998", "113", "114", "115", "122", "123", "117", "118", "120", "10111", "10177", "1122"]
@@ -94,6 +101,7 @@ def main(out: str):
         ex = (em.findtext("exampleNumber") or "").strip()
         if ex and re.fullmatch(pat, ex):
             nums.append(ex)
+        nums += ADD.get(cc, [])
         # the main number first, then the well-known ones, then three-digit numbers (legacy two-digit landline codes last)
         nums = sorted(set(nums), key=lambda n: (n != FIRST.get(cc), PREFER.index(n) if n in PREFER else len(PREFER), len(n) != 3, len(n), n))
         if nums:

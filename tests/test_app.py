@@ -198,6 +198,7 @@ async def main():
                                    ("Tokyo", "東京", False),                                    # English name of a non-Latin one
                                    ("HEB", "Hebbal", True),     # same code, same rank: the one nearer the map first
                                    ("SBC", "KSR Bengaluru City Junction", True),
+                                   ("Bengaluru", "District", True),   # not HAL Airport, whose OurAirports keyword is "Bengaluru"
                                    ("BLR", "Kempegowda", True)):    # an international airport before a station with that code
                 await pg.fill("#q", q)
                 await pg.wait_for_timeout(1500)
@@ -247,12 +248,18 @@ async def main():
             await pg.wait_for_timeout(3500)
             await pg.screenshot(path=OUT / "hazards.png")
             check(pixels(OUT / "hazards.png", (220, 38, 38), 40) > 150, "the roads view draws roads under construction in red")
+            await pg.fill("#q", "kol")
+            await pg.wait_for_selector("#results li[data-i='0']", timeout=10000)
+            await pg.click("#layersBtn")
+            check(await pg.is_hidden("#results") and await pg.is_visible("#panel"), "opening a panel closes the search results (they sit above panels)")
+            await pg.click("#layersBtn"); await pg.fill("#q", "")
             await pg.click("#layersBtn"); await pg.check('[data-view="nature"]'); await pg.click("#layersBtn")
             await pg.evaluate("location.hash='#map=11/12.80/77.58'")
             await pg.wait_for_timeout(3500)
             await pg.screenshot(path=OUT / "parks.png")
             check(pixels(OUT / "parks.png", (21, 128, 61), 50) > 150, "the parks view outlines the national park")
             for q, la, ln, what in (("XHCV+JR", 12.9716, 77.5946, "a short Plus Code near the map"), ("39J-49L-L8T4", 28.6228, 77.2130, "DIGIPIN"),
+                                    ("XHCV+JR Bengaluru", 12.9716, 77.5946, "a short Plus Code and a place"),
                                     ("8FW4V75V+8Q", 48.8584, 2.2945, "a Plus Code"), ("12.9716, 77.5946", 12.9716, 77.5946, "coordinates"),
                                     ("43P GQ 78756 36126", 12.97817, 77.56957, "MGRS")):
                 await pg.evaluate("location.hash='#map=11/12.97/77.59'")
@@ -260,6 +267,8 @@ async def main():
                 await pg.fill("#q", q)
                 await pg.wait_for_timeout(1200)
                 first = await pg.inner_text('#results li[data-i="0"]')
+                if " " in q and "+" in q:
+                    check(first.startswith(q), f"a short Plus Code and a place is labelled as typed: {first[:30]!r}")
                 await pg.click('#results li[data-i="0"]')
                 await pg.wait_for_timeout(3000)
                 at = re.search(r"at=(-?[\d.]+),(-?[\d.]+)", await pg.evaluate("location.hash"))
@@ -308,6 +317,19 @@ async def main():
             b = await p.chromium.launch(args=["--disable-webgl", "--disable-3d-apis"])
             pg = await b.new_page(viewport={"width": 400, "height": 860}, geolocation={"latitude": 12.9781, "longitude": 77.5695, "accuracy": 12}, permissions=["geolocation"])
             await routes(pg)
+            await pg.goto(f"http://localhost:{PORT}/#map=8/12.9/77.5")
+            await pg.wait_for_selector("#notice:not([hidden])", timeout=15000)
+            await pg.fill("#q", "kolar")
+            await pg.wait_for_selector("#results li[data-i='0']", timeout=10000)
+            box = await pg.eval_on_selector("#notice", "n => { const r = n.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }")
+            on_top = await pg.evaluate("([x, y]) => !!document.elementFromPoint(x, y)?.closest('#results')", box)
+            check(on_top, "search results are drawn above the WebGL notice")
+            await pg.fill("#q", "12.9716, 77.5946")
+            await pg.wait_for_function("document.querySelector(\"#results li[data-i='0']\")?.textContent.includes('Location')", timeout=10000)
+            r0 = await pg.eval_on_selector("#results li[data-i='0']", "e => { const r = e.getBoundingClientRect(); return [r.x + 40, r.y + r.height / 2]; }")
+            await pg.mouse.click(*r0)   # a real press: the search box loses focus before the button comes up
+            await pg.wait_for_selector("#sheetBody .codes", timeout=15000)
+            check("Plus Code" in await pg.inner_text("#sheetBody"), "a result under the notice can be picked with a mouse")
             t = await sheet_at(pg, "9.95000,76.10000")
             check("Territorial sea of India" in t and "About 2,500 m" in t, "without WebGL: sea zone and depth still work")
             t = await sheet_at(pg, "12.95000,77.70600", wait_height=False)
