@@ -125,11 +125,12 @@ async function init() {
   map.on('dblclick', () => clearTimeout(tapTimer));
   map.on('zoomstart', () => clearTimeout(tapTimer));
   map.on('style.load', () => { drawMeasure(); if (selected) paintSel(selected, true); apply3D(); });
+  cleanAreas().catch(() => {});
   bindUI();
 
   const q = hashParams();
   map.once('load', () => openFromHash(q));
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || new URLSearchParams(location.search).has('sw'))) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
 function webglOK() {
@@ -1525,6 +1526,205 @@ async function openTrackFile(file) {
   routeSheet(mPts, mName);
 }
 
+/* ------------------------------------------------------------------ offline areas */
+// Save the map of the area on screen for use without a connection. sw.js answers from these caches ("bm-area-<id>"):
+// OpenStreetMap tiles (OpenFreeMap: at most 3,000 tiles and 50 MB a download, 4 requests at a time, as its terms ask),
+// the byte ranges of our border files that the map and "what's here" read for the area, elevation tiles (heights,
+// terrain), the search shards for the area's place names, and the style, fonts, icons, libraries and app data.
+// An area belongs to one data build (?v= in the border file URLs), so after a new build it needs updating.
+const AREA_LIMIT = { tiles: 3000, mb: 50 };
+const LIBS = ['https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js', 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css',
+  'https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js', CONTOURS_JS, 'https://unpkg.com/@mapbox/mapbox-gl-rtl-text@0.3.0/dist/mapbox-gl-rtl-text.js'];
+// label fonts: Latin, Greek, Cyrillic, Arabic, the Indian scripts, Thai and punctuation (256 characters a file)
+const GLYPH_RANGES = ['0-255', '256-511', '512-767', '768-1023', '1024-1279', '1536-1791', '2304-2559', '2560-2815', '2816-3071', '3072-3327', '3328-3583', '3584-3839', '8192-8447'];
+const rangeKey = (url, a, b) => `${url}${url.includes('?') ? '&' : '?'}bm-range=${a}-${b}`;     // as in sw.js
+const omtKey = (z, x, y) => `https://tiles.openfreemap.org/bm-offline/${z}/${x}/${y}.pbf`;     // any tile version; as in sw.js
+const fmtMB = b => `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`;
+function tileRange(b, z) {   // [x0, x1, y0, y1]: the tiles covering bbox b = [w, s, e, n] at zoom z
+  const a = MVT.tileAt(b[0], b[3], z), c = MVT.tileAt(b[2], b[1], z), n = 2 ** z - 1;
+  return [Math.max(0, a.x), Math.min(n, c.x), Math.max(0, a.y), Math.min(n, c.y)];
+}
+function countTiles(b, z0, z1) {
+  let n = 0;
+  for (let z = z0; z <= z1; z++) { const [x0, x1, y0, y1] = tileRange(b, z); n += (x1 - x0 + 1) * (y1 - y0 + 1); }
+  return n;
+}
+function tilesIn(b, z0, z1) {
+  const out = [];
+  for (let z = z0; z <= z1; z++) { const [x0, x1, y0, y1] = tileRange(b, z); for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push([z, x, y]); }
+  return out;
+}
+class KeepSource {   // a PMTiles source that keeps every byte range it reads: the map reads the same ranges later
+  constructor(url, cache, count) { this.src = new pmtiles.FetchSource(url); this.url = url; this.cache = cache; this.count = count; }
+  getKey() { return this.url; }
+  async getBytes(offset, length, signal, etag) {
+    const r = await this.src.getBytes(offset, length, signal, etag);
+    this.count(r.data.byteLength);
+    await this.cache.put(rangeKey(this.url, offset, offset + length - 1), new Response(r.data.slice(0), { headers: { 'Content-Type': 'application/octet-stream' } }));
+    return r;
+  }
+}
+async function areaPlan(b) {   // b = [w, s, e, n]: the saved box (Update) or the map on screen
+  if (!b) {
+    const g = map.getBounds();
+    b = [Math.max(-180, g.getWest()), Math.max(-85, g.getSouth()), Math.min(180, g.getEast()), Math.min(85, g.getNorth())];
+  }
+  if (b[0] >= b[2]) return { err: 'Move the map away from the date line to save this area.' };
+  const omt = countTiles(b, 0, 14), borders = [];
+  for (const L of [...LAYERS, ...PLACES]) for (const key of L.keys) {
+    const h = HEAD[key] || (HEAD[key] = await PM[key].getHeader().catch(() => null));
+    if (h && b[2] >= h.minLon && b[0] <= h.maxLon && b[3] >= h.minLat && b[1] <= h.maxLat) borders.push({ key, id: L.id, z0: h.minZoom, z1: h.maxZoom });
+  }
+  const nb = borders.reduce((s, x) => s + countTiles(b, x.z0, x.z1), 0), dem = countTiles(b, 6, DEM.maxzoom);
+  const omtMB = countTiles(b, 0, 12) * 0.03 + countTiles(b, 13, 14) * 0.06;   // typical tile sizes (a city's are bigger:
+  const mb = omtMB + nb * 0.006 + dem * 0.15 + 8;                             // the download stops at 50 MB of map tiles)
+  if (omt > AREA_LIMIT.tiles || omtMB > AREA_LIMIT.mb) return { err: `This area needs ${omt.toLocaleString('en-IN')} map tiles; one download can have at most ${AREA_LIMIT.tiles.toLocaleString('en-IN')} (OpenFreeMap’s limit). Zoom in and try again.` };
+  return { b, omt, borders, nb, dem, mb };
+}
+let saving = null, areaPlanNow = null;   // the download in progress ({ctl, done, total, bytes, failed}); the plan waiting for a yes
+async function saveArea(plan, old) {
+  if (saving) return;
+  const ctl = new AbortController(), sig = ctl.signal, id = Date.now().toString(36), cacheName = 'bm-area-' + id;
+  saving = { ctl, name: old?.name || 'this area', done: 0, total: plan.omt + plan.nb + plan.dem + 60, bytes: 0, omtBytes: 0, failed: 0 };   // set before any await: one save at a time
+  renderAreas();
+  try {
+    if (!old) saving.name = await areaName(plan.b);
+    const cache = await caches.open(cacheName);
+    const persisted = await navigator.storage?.persist?.().catch(() => false);
+    const tick = (n = 1) => { saving.done += n; renderAreas(true); };
+    // fetch url and keep it under key. Not there (404) is fine; a network error, 429 or 5xx is tried once more, then counted
+    const keep = async (url, key = url, type, omt) => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const r = await fetch(url, { signal: sig }).catch(e => { if (sig.aborted) throw e; return null; });
+        if (r && (r.ok || (r.status >= 400 && r.status < 500 && r.status !== 429))) {
+          if (!r.ok || r.status === 204) return null;
+          const buf = await r.arrayBuffer();
+          saving.bytes += buf.byteLength;
+          if (omt && (saving.omtBytes += buf.byteLength) > AREA_LIMIT.mb * 1e6) throw new Error('too big');
+          await cache.put(key, new Response(buf, { headers: { 'Content-Type': type || r.headers.get('Content-Type') || 'application/octet-stream' } }));
+          return buf;
+        }
+        if (attempt === 0) await new Promise(ok => setTimeout(ok, 1500));
+      }
+      saving.failed++;
+      return null;
+    };
+    // the libraries (kept where sw.js keeps them), app data, the base map style, its icons and fonts
+    caches.open('bm-lib-v1').then(c => Promise.all(LIBS.map(u => c.match(u).then(hit => hit || c.add(u)).catch(() => {}))));
+    for (const u of ['build.json', 'layers.json', 'emergency.json', STREETS, OMT.url]) await keep(new URL(u, location.href).href);
+    const st = await getJSON(STREETS).catch(() => null), fonts = new Set(['Noto Sans Regular']);
+    for (const l of st?.layers || []) { const f = l.layout?.['text-font']; if (Array.isArray(f) && f.every(x => typeof x === 'string')) fonts.add(f.join(',')); }
+    const extra = [];
+    if (typeof st?.sprite === 'string') for (const x of ['.json', '.png', '@2x.json', '@2x.png']) extra.push(st.sprite + x);
+    for (const tpl of new Set([st?.glyphs, GLYPHS].filter(Boolean))) for (const f of fonts) for (const r of GLYPH_RANGES) extra.push(tpl.replace('{fontstack}', f).replace('{range}', r));
+    await pool(extra, 4, u => keep(new URL(u, location.href).href));
+    tick(60);
+    // OpenStreetMap tiles, zoom 0 to 14 (at most 50 MB: a city's tiles are big)
+    await pool(tilesIn(plan.b, 0, 14), 4, async ([z, x, y]) => { if (!sig.aborted) { await keep(await omtURL(z, x, y), omtKey(z, x, y), 'application/x-protobuf', true); tick(); } });
+    // borders: the byte ranges the map reads, and the place names in the area (for search)
+    const names = new Set();
+    for (const B of plan.borders) {
+      const pm = new pmtiles.PMTiles(new KeepSource(PM[B.key].source.getKey(), cache, n => { saving.bytes += n; }));
+      await pool(tilesIn(plan.b, B.z0, B.z1), 6, async ([z, x, y]) => {
+        if (sig.aborted) return;
+        let r = null;
+        for (let attempt = 0; attempt < 2 && r === null; attempt++) r = await pm.getZxy(z, x, y, sig).then(t => t || undefined, () => null);
+        if (r === null) saving.failed++;
+        if (r?.data && z === B.z1 && BY[B.id]?.kind !== 'place') for (const f of MVT.decode(r.data, B.id, 3).feats) if (f.props.name) names.add(String(f.props.name));
+        tick();
+      });
+    }
+    // heights and terrain
+    const demURL = ([z, x, y]) => DEM.tiles[0].replace('{z}', z).replace('{x}', x).replace('{y}', y);
+    await pool(tilesIn(plan.b, 6, DEM.maxzoom), 4, async t => { if (!sig.aborted) { await keep(demURL(t), demURL(t), 'image/webp'); tick(); } });
+    await pool(tilesIn(plan.b, 7, 7), 2, ([z, x, y]) => keep(BATHY.replace('{z}', z).replace('{x}', x).replace('{y}', y), undefined, 'image/png'));
+    // search: the shards that hold the area's place names as typed, up to 10 MB (a shard holds every name in the
+    // country that starts with the same three letters, so common ones are big)
+    let spent = 0;
+    await pool([...new Set([...names].map(n => head3(norm(n))).filter(k => [...k].length === 3))], 6, async k => {
+      if (spent < 10e6 && !sig.aborted) spent += (await keep(new URL(`search/${encodeURIComponent(k)}.json?v=${SV}`, location.href).href))?.byteLength || 0;
+    });
+    if (sig.aborted) throw new DOMException('stopped', 'AbortError');
+    const list = store.get('areas', []).filter(a => a.id !== old?.id);
+    list.push({ id, name: saving.name, bbox: plan.b, built: BUILD.built || '', saved: Date.now(), bytes: saving.bytes, missing: saving.failed });
+    store.set('areas', list);
+    if (old) await caches.delete('bm-area-' + old.id);
+    toast(saving.failed ? `Saved ${saving.name}, but ${saving.failed} parts couldn’t be downloaded: try Update later`
+      : `Saved ${saving.name} for offline use (${fmtMB(saving.bytes)})`);
+    if (persisted === false && IOS && !STANDALONE) areaPlanNow = { err: 'On iPhone and iPad, add this app to your Home Screen (Share, then Add to Home Screen): Safari may otherwise remove saved areas after 7 days without use.' };
+  } catch (e) {
+    await caches.delete(cacheName);
+    if (e?.message === 'too big') areaPlanNow = { err: 'This area has too much map detail for one download (over 50 MB of map tiles). Zoom in and save a smaller area.' };
+    else if (e?.name !== 'AbortError') { console.warn(e); toast('Saving the area failed: check the connection and try again'); }
+  } finally {
+    saving = null;
+    renderAreas();
+  }
+}
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const STANDALONE = navigator.standalone === true || matchMedia?.('(display-mode: standalone)').matches;
+async function cleanAreas() {   // caches of saves that never finished (a closed tab), or of deleted areas; and areas the browser removed
+  if (!('caches' in window)) return;
+  const list = store.get('areas', []), keep = new Set(list.map(a => 'bm-area-' + a.id)), names = await caches.keys().catch(() => []);
+  for (const n of names) if (n.startsWith('bm-area-') && !keep.has(n) && Date.now() - parseInt(n.slice(8), 36) > 6 * 3600e3) await caches.delete(n);   // a save may still run in another tab
+  const have = new Set(names), gone = list.filter(a => !have.has('bm-area-' + a.id));
+  if (gone.length) store.set('areas', list.map(a => (gone.includes(a) ? { ...a, gone: true } : a)));
+}
+async function areaName(b) {   // the taluk, district, state or country in the middle of the area
+  const h = await lookup((b[0] + b[2]) / 2, (b[1] + b[3]) / 2).catch(() => ({}));
+  const n = ['taluk', 'district', 'state', 'country'].map(id => h[id]?.props.name).find(Boolean);
+  return n || `Area at ${((b[1] + b[3]) / 2).toFixed(3)}, ${((b[0] + b[2]) / 2).toFixed(3)}`;
+}
+function areasHTML() {
+  if (!map || !('caches' in window)) return '';
+  const list = store.get('areas', []);
+  const why = a => (a.gone ? 'the browser removed it: save it again'
+    : a.built !== (BUILD.built || '') ? 'the map data has been updated since: update it to use it offline'
+      : a.missing ? `${a.missing} parts are missing: update it` : '');
+  let status;
+  if (saving) status = `<div class="area-progress"><progress max="${saving.total}" value="${saving.done}"></progress>
+    <span>Saving ${esc(saving.name)}… ${Math.min(99, Math.round(100 * saving.done / saving.total))}% · ${fmtMB(saving.bytes)}</span><button data-area="stop">Stop</button></div>`;
+  else if (areaPlanNow?.err) status = `<p class="hint">${esc(areaPlanNow.err)}</p><button data-area="plan">Save this area</button>`;
+  else if (areaPlanNow) status = `<p class="hint">About ${fmtMB(areaPlanNow.mb * 1e6)}: ${areaPlanNow.omt.toLocaleString('en-IN')} map tiles, the borders, heights and search for the places in it.</p>
+    <button class="primary" data-area="save">Save</button> <button data-area="cancel">Cancel</button>`;
+  else status = '<button data-area="plan">Save this area</button>';
+  return `<h3>Offline</h3><p class="hint">Save the area on screen to use without a connection: borders and “what’s here”, heights, roads, and search for its places.${IOS && !STANDALONE ? ' On iPhone and iPad, add the app to your Home Screen first, so Safari keeps saved areas.' : ''}</p>
+    <div id="areaStatus">${status}</div>
+    ${list.length ? `<ul class="areas">${list.map(a => `<li><b>${esc(a.name)}</b><small>${fmtMB(a.bytes)} · saved ${new Date(a.saved).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}${why(a) ? ` · ${why(a)}` : ''}</small>
+      <span class="acts"><button data-area-show="${esc(a.id)}">Show</button>${why(a) ? `<button data-area-update="${esc(a.id)}">${a.gone ? 'Save again' : 'Update'}</button>` : ''}<button data-area-del="${esc(a.id)}">Delete</button></span></li>`).join('')}</ul>` : ''}`;
+}
+function renderAreas(progressOnly) {   // the Offline part of the Layers panel, if it is open
+  const box = $('#areaBox');
+  if (!box) return;
+  const bar = progressOnly && box.querySelector('.area-progress');
+  if (bar && saving) {
+    bar.querySelector('progress').value = saving.done;
+    bar.querySelector('span').textContent = `Saving ${saving.name}… ${Math.min(99, Math.round(100 * saving.done / saving.total))}% · ${fmtMB(saving.bytes)}`;
+  } else box.innerHTML = areasHTML();
+}
+let areaBusy = false;   // a button's work is under way: a second tap waits
+async function areaAction(el) {
+  if (areaBusy) return;
+  areaBusy = true;
+  try {
+    const list = store.get('areas', []), find = id => list.find(a => a.id === id);
+    if (el.dataset.area === 'plan') { areaPlanNow = await areaPlan(); return renderAreas(); }
+    if (el.dataset.area === 'cancel') { areaPlanNow = null; return renderAreas(); }
+    if (el.dataset.area === 'stop') return saving?.ctl.abort();
+    const save = el.dataset.area === 'save' && areaPlanNow && !areaPlanNow.err ? areaPlanNow : null;
+    const upd = find(el.dataset.areaUpdate), show = find(el.dataset.areaShow), del = find(el.dataset.areaDel);
+    if ((save || upd) && !saving) {
+      const plan = save || await areaPlan(upd.bbox);
+      areaPlanNow = null;
+      if (plan.err) { areaPlanNow = plan; return renderAreas(); }
+      const est = await navigator.storage?.estimate?.().catch(() => null);
+      if (est && est.quota - est.usage < plan.mb * 1.3e6) { areaPlanNow = { err: 'There isn’t enough free storage for this area on this device. Zoom in to save a smaller area.' }; return renderAreas(); }
+      saveArea(plan, upd);   // runs on; its progress shows here
+    }
+    if (show) { const b = show.bbox; map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 20, duration: 900 }); closePanel(); }
+    if (del) { await caches.delete('bm-area-' + del.id); store.set('areas', list.filter(a => a !== del)); renderAreas(); }
+  } finally { areaBusy = false; }
+}
 /* ------------------------------------------------------------------ panels */
 function openPanel(html) { $('#results').hidden = true; $('#panelBody').innerHTML = html; $('#panel').hidden = false; }   // results sit above panels
 function closePanel() { $('#panel').hidden = true; }
@@ -1545,7 +1745,9 @@ function layersPanel() {
     <h3>Borders</h3>${LAYERS.filter(l => l.kind === 'level').map(item).join('')}
     <h3>Overlays</h3>${LAYERS.filter(l => l.kind === 'overlay').map(item).join('') || '<p>None built yet.</p>'}
     <h3>Map views</h3>${VIEWS.map(v => `<label><input type="checkbox" data-view="${v.id}" ${views.has(v.id) ? 'checked' : ''}>${esc(v.label)}</label>`).join('')}
-    <h3>Base map</h3>${radio('streets', 'Streets (OpenStreetMap)')}${radio('satellite', 'Satellite (Sentinel-2, 2016)')}${radio('none', 'Borders only')}`);
+    <h3>Base map</h3>${radio('streets', 'Streets (OpenStreetMap)')}${radio('satellite', 'Satellite (Sentinel-2, 2016)')}${radio('none', 'Borders only')}
+    <div id="areaBox">${areasHTML()}</div>`);
+  cleanAreas().then(() => renderAreas()).catch(() => {});
 }
 function aboutPanel() {
   const src = [...new Set([...LAYERS, ...PLACES].map(l => l.attribution))].map(a => `<li>${esc(a)}</li>`).join('');
@@ -1554,7 +1756,7 @@ function aboutPanel() {
   openPanel(`<h2>Boundary Maps</h2>
     <p>Borders that change as you zoom: country, state, district, taluk and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits, Bengaluru wards and sea borders. Tap anywhere, on land or at sea, to see every jurisdiction for that spot and its height above sea level.</p>
     <p>Map views (Layers button) show every road with highway numbers, railways and stations worldwide, airports worldwide, rivers and lakes, and terrain with contour lines and 3D. Tap a station or airport for its details. Outside India, the sheet shows the nearest postal code.</p>
-    <p>Anywhere in the world, the sheet warns about roads and bridges under construction, fords and closed roads nearby, says when a spot is inside a national park or other protected area, and gives the spot's Plus Code, UTM and MGRS grid references (and DIGIPIN in India). Search accepts any of these, or coordinates, and copes with other spellings and old names (Tumkur, Bangalore, Belgaum). <b>Trek planner</b>: with the measure tool, tap out a route or open a GPX, KML or GeoJSON file, then Profile shows its climb, an elevation profile, walking time, the villages, taluks and districts it passes through, protected areas and road warnings along it, and saves it as GPX or KML. <b>SOS</b> finds you by GPS and shows the local emergency numbers, with a message about where you are to send by SMS or WhatsApp.</p>
+    <p>Anywhere in the world, the sheet warns about roads and bridges under construction, fords and closed roads nearby, says when a spot is inside a national park or other protected area, and gives the spot's Plus Code, UTM and MGRS grid references (and DIGIPIN in India). Search accepts any of these, or coordinates, and copes with other spellings and old names (Tumkur, Bangalore, Belgaum). <b>Trek planner</b>: with the measure tool, tap out a route or open a GPX, KML or GeoJSON file, then Profile shows its climb, an elevation profile, walking time, the villages, taluks and districts it passes through, protected areas and road warnings along it, and saves it as GPX or KML. <b>Offline</b> (Layers): save the area on screen to use its borders, roads, heights and search without a connection. <b>SOS</b> finds you by GPS and shows the local emergency numbers, with a message about where you are to send by SMS or WhatsApp.</p>
     <p>Roads, railways and places come from OpenStreetMap, which volunteers keep up to date. If a road is missing, use “Add a missing road or place” in the sheet: it leaves a note on OpenStreetMap at that spot for volunteer mappers. Once someone maps it, it appears here after the next map update.</p>
     <p>${[['village', 'villages'], ['taluk', 'taluks / tehsils'], ['district', 'districts'], ['ac', 'assembly constituencies'], ['pin', 'PIN code areas']].filter(([id]) => n(id)).map(([id, t]) => `<b>${n(id)}</b> ${t}`).join(' · ')}</p>
     <h3>Data sources</h3><ul>${src}<li>Base map, roads, railways and water © OpenStreetMap contributors, OpenFreeMap</li>
@@ -1693,6 +1895,8 @@ function bindUI() {
   $('#mDone').onclick = () => setMeasure(false);
   $('#panel').addEventListener('click', e => {
     if (e.target.closest('[data-close]')) return closePanel();
+    const area = e.target.closest('[data-area],[data-area-show],[data-area-update],[data-area-del]');
+    if (area) return areaAction(area).catch(err => { console.warn(err); toast('That didn’t work: try again'); });
     const go = e.target.closest('[data-go]'), del = e.target.closest('[data-del]');
     if (go) { e.preventDefault(); const s = store.get('saved', [])[+go.dataset.go]; closePanel(); map?.flyTo({ center: [s.lng, s.lat], zoom: Math.max(map.getZoom(), 13) }); showHere({ lng: s.lng, lat: s.lat }, { keepView: true }); }
     if (del) { const list = store.get('saved', []); list.splice(+del.dataset.del, 1); store.set('saved', list); savedPanel(); }

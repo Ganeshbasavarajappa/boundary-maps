@@ -26,7 +26,7 @@
 - [x] SOS: GPS fix, the local emergency numbers (240 countries), a message to send (#22)
 - [x] Parks, reserves and forests view; the sheet says when a spot is inside one (#23)
 - [x] Trek planner: distance, climb, elevation profile, places along a route (#24)
-- [ ] Save an area for offline use (#25)
+- [x] Save an area for offline use (#25)
 - [x] Spelling-tolerant search (#26)
 - [ ] Boundary history slider (#27)
 

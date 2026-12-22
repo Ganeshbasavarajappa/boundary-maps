@@ -121,3 +121,13 @@ body:has(.maplibregl-ctrl-attrib.maplibregl-compact-show) #hint{bottom:calc(62px
 .profile .cur circle{fill:#92400e;stroke:#fff;stroke-width:1.5}
 .prof-at{font-size:12.5px;color:var(--muted);min-height:1.3em;margin-bottom:4px}
 .vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0);pointer-events:none}   /* a file input that some phones won't open while display:none */
+#panel .hint{font-size:12.5px;color:var(--muted);margin:4px 0 8px}
+#panel #areaBox button{border:1px solid var(--line);background:var(--soft);color:var(--ink);border-radius:14px;padding:6px 12px;min-height:36px}
+#panel #areaBox button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.area-progress{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:13px}
+.area-progress progress{flex:1 1 100%;height:8px}
+.areas{list-style:none;margin:10px 0 0;padding:0}
+.areas li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:8px 0;border-top:1px solid var(--line)}
+.areas li b{flex:1 1 auto}
+.areas li small{flex:1 1 100%;color:var(--muted);font-size:12px}
+.areas .acts{display:flex;gap:6px}
