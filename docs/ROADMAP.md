@@ -32,7 +32,7 @@
 - [ ] India's districts at each census, 1941–2001 (#28): India State Stories digitised them, but its site says "All rights reserved" and shares the files on request, and the GitHub copy states no licence. Waiting for permission before using them.
 
 ## v1.4 (December 2026): every ticket that open data allows
-- [x] Gram panchayat borders (#1), wards for 23 cities (#4), villages for HP, J&K, Meghalaya, Manipur and parts of Mizoram, Sikkim and Nagaland (#5)
+- [x] Gram panchayat borders (#1), wards for 23 cities (#4), villages for Himachal Pradesh, Mizoram, Sikkim and J&K, and a small part of Nagaland, Manipur and Meghalaya (#5 stays open for the rest)
 - [x] Land-record links for 31 states and union territories (#7), districts worldwide (#9)
 - [x] ZIP code areas in the USA (#14), house numbers, shops and a street-photo link (#16), saved places to and from a file (part of #10)
 - [x] Search and shape files are gzipped at deploy time, which makes room under the 1 GB limit
@@ -42,5 +42,5 @@
 2. **City wards worldwide** (#15): Overture divisions.
 3. **Accounts and sync** (#10): needs the owner's Supabase project.
 4. **Karnataka hoblis** (#2) and **census-year districts** (#28): need permission from K-GIS and India State Stories.
-5. **Villages of Arunachal Pradesh**, and the gaps in Nagaland, Mizoram and Sikkim: no open source found yet.
+5. **Villages of Arunachal Pradesh, Meghalaya, Manipur and Nagaland** (#5): the open sources cover 0 to 24% of the land.
 6. **Going live**: see [LAUNCH.md](LAUNCH.md).

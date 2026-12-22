@@ -40,6 +40,7 @@ URLS = {
     "ne_countries_ind.geojson": f"{NE}/ne_10m_admin_0_countries_ind.geojson",
     "ne_admin1.geojson": f"{NE}/ne_10m_admin_1_states_provinces.geojson",
     "bhuvan_villages.geojsonl.7z": f"{RS}/villages/bhuvan_villages.geojsonl.7z",
+    "SOI_villages.geojsonl.7z": f"{RS}/villages/SOI_villages.geojsonl.7z",
     "Bhuvan_JK_Villages.geojsonl.7z": f"{RS}/villages/Bhuvan_JK_Villages.geojsonl.7z",
     "cgaz_adm2.geojson": "https://media.githubusercontent.com/media/wmgeolab/geoBoundaries/main/releaseData/CGAZ/geoBoundariesCGAZ_ADM2.geojson",
     "ne_railroads.geojson": f"{NE}/ne_10m_railroads.geojson",
@@ -297,7 +298,7 @@ def geojsonl(path: Path, keep=None) -> gpd.GeoDataFrame:
     props, geoms = [], []
     with open(path) as f:
         for line in f:
-            if keep and not any(k in line[:600] for k in keep):
+            if keep and not any(k in line[:800] for k in keep):
                 continue
             j = json.loads(line)
             if j.get("geometry"):
@@ -310,7 +311,8 @@ GAP_STATES = ["Himachal Pradesh", "Meghalaya", "Manipur", "Mizoram", "Sikkim", "
 
 
 def gap_villages(args) -> gpd.GeoDataFrame:
-    """Villages for the states the LGD file lacks: ISRO Bhuvan. Partly covered; Arunachal Pradesh has none."""
+    """Villages for the states the LGD file lacks: ISRO Bhuvan, and the Survey of India for Himachal Pradesh and Sikkim
+    where Bhuvan has none. Meghalaya, Manipur and Nagaland are covered only in part, Arunachal Pradesh not at all."""
     parts = []
     want = [g for g in GAP_STATES if args.villages.upper() == "ALL" or g.upper() in args.villages.upper()]
     if want:
@@ -319,6 +321,19 @@ def gap_villages(args) -> gpd.GeoDataFrame:
         parts.append(gpd.GeoDataFrame({"name": g.v_name.fillna("").str.replace(r"\s*\(\d+\)\s*$", "", regex=True).map(tidy), "gp": g.gp_name.map(tidy),
                                        "block": g.b_name.map(tidy), "code": pd.to_numeric(g.v_code, errors="coerce").fillna(0).astype(int),
                                        "gpc": pd.to_numeric(g.gp_code, errors="coerce").fillna(0).astype(int)}, geometry=g.geometry.values, crs=4326))
+    soi = [g for g in ("Himachal Pradesh", "Sikkim") if g in want]
+    if soi:
+        s = clean(geojsonl(extract_7z(fetch("SOI_villages.geojsonl.7z")), keep=[f'"{x}"' for x in soi]))
+        s = s[s.STATE.isin(soi)]
+        have = shapely.STRtree(parts[0].geometry.values)
+        area = shapely.area(s.geometry.values)
+        done = np.zeros(len(s))
+        a, b = have.query(s.geometry.values, predicate="intersects")
+        np.add.at(done, a, shapely.area(shapely.intersection(shapely.make_valid(s.geometry.values[a]), parts[0].geometry.values[b])))
+        s = s[done < 0.5 * area]   # keep Bhuvan's finer villages where they exist
+        parts.append(gpd.GeoDataFrame({"name": s.VILLAGE_C.map(tidy), "gp": "", "block": "", "gpc": 0,
+                                       "code": pd.to_numeric(s.get("Vill_LGD", pd.Series(0, index=s.index)), errors="coerce").fillna(0).astype(int)},
+                                      geometry=s.geometry.values, crs=4326))
     if args.villages.upper() == "ALL" or "JAMMU" in args.villages.upper():
         j = clean(geojsonl(extract_7z(fetch("Bhuvan_JK_Villages.geojsonl.7z"))))
         parts.append(gpd.GeoDataFrame({"name": j.NAME.map(tidy), "gp": "", "block": "", "code": 0, "gpc": 0}, geometry=j.geometry.values, crs=4326))
@@ -335,7 +350,7 @@ def gap_villages(args) -> gpd.GeoDataFrame:
     v = v[(v["state"] != "") & (v["name"] != "")].reset_index(drop=True)
     v["_part"] = village_part(v["state"])
     v["alt"] = ""
-    REPORT.setdefault("notes", {})["villages from Bhuvan"] = v["state"].value_counts().to_dict()
+    REPORT.setdefault("notes", {})["villages from Bhuvan and Survey of India"] = v["state"].value_counts().to_dict()
     return v
 
 
@@ -357,7 +372,7 @@ def build_village(args):
             gap.loc[gap["code"].isin(set(out["code"])), "code"] = 0   # a shared code would cost the LGD village its stable link
             out = pd.concat([out, gap[list(out.columns)]], ignore_index=True)
     except Exception as e:
-        warn(f"villages from Bhuvan: {type(e).__name__}: {e}")
+        warn(f"villages from Bhuvan / Survey of India: {type(e).__name__}: {e}")
     if not BUILT.get("no_panchayat"):
         BUILT["village"] = out
     return out.drop(columns="gpc")
