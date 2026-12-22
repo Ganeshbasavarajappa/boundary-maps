@@ -6,7 +6,7 @@ const SHELL_CACHE = 'bm-shell-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'mvt.js', 'geocodes.js', 'style.css', 'layers.json', 'manifest.json', 'icons/icon.svg'];
 const LIB_CACHE = 'bm-lib-v1';   // versioned map libraries from unpkg (their URLs never change): kept for offline use
 const OPTIONAL = ['emergency.json'];   // made at deploy time: SOS should know the numbers offline, but a missing file mustn't stop the install
-let currentData = null;
+const currentData = {};   // kind (search, shapes) -> the cache in use
 
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL_CACHE)
   .then(c => c.addAll(SHELL).then(() => Promise.all(OPTIONAL.map(u => c.add(u).catch(() => {})))))
@@ -15,11 +15,11 @@ self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => !k.startsWith('bm-data-') && k !== SHELL_CACHE && k !== LIB_CACHE).map(k => caches.delete(k))))
     .then(() => self.clients.claim())));
 
-function dataCache(version) {
-  const name = 'bm-data-' + version;
-  if (currentData !== name) {
-    currentData = name;
-    caches.keys().then(ks => ks.filter(k => k.startsWith('bm-data-') && k !== name).forEach(k => caches.delete(k)));
+function dataCache(kind, version) {   // one cache per kind of file and version; older versions of that kind are deleted
+  const name = `bm-data-${kind}-${version}`;
+  if (currentData[kind] !== name) {
+    currentData[kind] = name;
+    caches.keys().then(ks => ks.filter(k => (k.startsWith(`bm-data-${kind}-`) || /^bm-data-[^a-z]/.test(k)) && k !== name).forEach(k => caches.delete(k)));
   }
   return caches.open(name);
 }
@@ -35,8 +35,9 @@ self.addEventListener('fetch', e => {
   }
   if (req.method !== 'GET' || url.origin !== location.origin || req.headers.has('range') || url.pathname.endsWith('.pmtiles')) return;
   const version = url.searchParams.get('v');
-  if (version && /\/(search|shapes)\//.test(url.pathname)) {
-    e.respondWith(dataCache(version).then(c => c.match(req).then(hit => hit || fetch(req).then(r => {
+  const kind = /\/(search|shapes)\//.exec(url.pathname)?.[1];
+  if (version && kind) {
+    e.respondWith(dataCache(kind, version).then(c => c.match(req).then(hit => hit || fetch(req).then(r => {
       if (r.ok) c.put(req, r.clone());
       return r;
     }))));

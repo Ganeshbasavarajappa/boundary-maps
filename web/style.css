@@ -66,8 +66,10 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .loading{color:var(--muted);padding:8px 0}
 
 /* measure */
-#measureBar{position:fixed;z-index:6;left:10px;right:10px;top:calc(70px + env(safe-area-inset-top));max-width:520px;background:var(--bg);box-shadow:var(--shadow);border-radius:16px;padding:10px 12px;display:flex;gap:8px;align-items:center}
-#measureBar div{flex:1;display:flex;flex-direction:column}
+#measureBar{position:fixed;z-index:6;left:10px;right:10px;top:calc(70px + env(safe-area-inset-top));max-width:520px;background:var(--bg);box-shadow:var(--shadow);border-radius:16px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+#measureBar .m-row{display:flex;gap:8px;align-items:center}
+#measureBar .m-read{flex:1;display:flex;flex-direction:column;min-width:0}
+#measureBar .m-tools button{flex:1 1 auto;padding:6px 8px;white-space:nowrap}
 #measureBar small{color:var(--muted);font-size:12px}
 #measureBar span{font-size:13px}
 #measureBar button{border:1px solid var(--line);background:var(--soft);border-radius:14px;padding:6px 10px;min-height:38px}
@@ -111,3 +113,11 @@ body:has(.maplibregl-ctrl-attrib.maplibregl-compact-show) #hint{bottom:calc(62px
 /* the button column on the right (SOS first) is never covered by a panel or the measuring bar */
 #panel{right:66px;width:min(360px,calc(100vw - 76px))}
 #measureBar{right:66px}
+.profile{display:block;width:100%;height:auto;margin:10px 0 2px;touch-action:pan-y;cursor:crosshair;border-radius:8px}
+.profile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.profile text{font-size:10px;fill:var(--muted)}
+.profile .axis{stroke:var(--line);stroke-width:1}
+.profile .cur line{stroke:var(--ink);stroke-width:1;stroke-dasharray:3 2}
+.profile .cur circle{fill:#92400e;stroke:#fff;stroke-width:1.5}
+.prof-at{font-size:12.5px;color:var(--muted);min-height:1.3em;margin-bottom:4px}
+.vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0);pointer-events:none}   /* a file input that some phones won't open while display:none */

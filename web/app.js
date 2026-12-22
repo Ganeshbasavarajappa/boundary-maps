@@ -53,7 +53,7 @@ const store = {
 };
 async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${r.status} ${url}`); return r.json(); }
 
-let CFG, BUILD, LAYERS = [], PLACES = [], map, geo, V = '';
+let CFG, BUILD, LAYERS = [], PLACES = [], map, geo, V = '', SV = '';   // data version; search files' version (+ search index)
 const BY = {}, PM = {}, HEAD = {};
 let base = store.get('base', 'streets');
 let visible = new Set();
@@ -76,6 +76,7 @@ async function init() {
     CFG ||= { levels: [], overlays: [] }; BUILD = { layers: [] };
   }
   V = encodeURIComponent(BUILD.built || '');
+  SV = encodeURIComponent(`${BUILD.built || ''}-${BUILD.search || ''}`);   // pipeline/search_index.py changes search files after the build
   const present = new Set(BUILD.layers);
   LAYERS = [...CFG.levels.map(l => ({ ...l, kind: 'level' })), ...CFG.overlays.map(l => ({ ...l, kind: 'overlay' }))]
     .filter(l => present.has(l.id));
@@ -230,6 +231,8 @@ async function buildStyle(waitForContours = true) {
   s.layers.push({ id: 'm_fill', type: 'fill', source: 'measure', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#f59e0b', 'fill-opacity': 0.18 } });
   s.layers.push({ id: 'm_line', type: 'line', source: 'measure', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#d97706', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
   s.layers.push({ id: 'm_pt', type: 'circle', source: 'measure', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#d97706', 'circle-stroke-width': 2.5 } });
+  s.sources['route-at'] = { type: 'geojson', data: { type: 'FeatureCollection', features: [] } };
+  s.layers.push({ id: 'route_at', type: 'circle', source: 'route-at', paint: { 'circle-radius': 7, 'circle-color': '#92400e', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
   return s;
 }
 
@@ -943,24 +946,28 @@ function toKML(f, id) {
 <Placemark><name>${x(p.name)}</name><description>${x(desc + '\nSource: Boundary Maps (open data, indicative only)')}</description><styleUrl>#b</styleUrl>${geom}</Placemark>
 </Document></kml>`;
 }
+const fileSafe = s => String(s).replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '_') || 'map';
+function saveBlob(blob, name) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`Downloaded ${name}`);
+}
 async function download(id, fid, fmt) {
   try {
     const f = await getJSON(`shapes/${id}/${fid}.json?v=${V}`);
-    const file = `${f.properties.name} ${BY[id].label}`.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '_');
     const blob = fmt === 'kml'
       ? new Blob([toKML(f, id)], { type: 'application/vnd.google-earth.kml+xml' })
       : new Blob([JSON.stringify({ type: 'FeatureCollection', features: [f] })], { type: 'application/geo+json' });
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${file}.${fmt}` });
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    toast(`Downloaded ${a.download}`);
+    saveBlob(blob, `${fileSafe(`${f.properties.name} ${BY[id].label}`)}.${fmt}`);
   } catch (e) { console.warn(e); toast('Download failed — try again'); }
 }
 
 /* ------------------------------------------------------------------ search */
 const shards = new Map();
 function shard(key) {
-  if (!shards.has(key)) shards.set(key, getJSON(`search/${encodeURIComponent(key)}.json?v=${V}`).catch(() => { shards.delete(key); return []; }));
+  if (!shards.has(key)) shards.set(key, fetch(`search/${encodeURIComponent(key)}.json?v=${SV}`)
+    .then(r => (r.ok ? r.json() : r.status === 404 ? [] : Promise.reject(new Error(r.status)))).catch(() => { shards.delete(key); return []; }));
   return shards.get(key);
 }
 // coordinates, Plus Codes (short ones near the map, or followed by a place: "XH9C+7R Bengaluru"), MGRS and DIGIPIN
@@ -976,33 +983,77 @@ async function codeSearch(text) {
   return p ? { ...p, code: `${m[1].toUpperCase()} ${m[2].trim()}` } : null;
 }
 const SPOT = { color: '#334155', label: 'Location' };
+// Spelling-tolerant search: names that sound alike share a consonant skeleton. pipeline/search_index.py writes the index
+// (web/search/~<first 3 letters of the skeleton>.json) and must make the same skeletons: Bangalore and Bengaluru are "bnglr".
+function skeleton(s) {
+  s = norm(s).replace(/ph/g, 'f').replace(/w/g, 'v').replace(/q/g, 'k').replace(/z/g, 'j')
+    .replace(/([bcdfgjklmnpqrstvx])h+/g, '$1').replace(/(.)\1+/gu, '$1');
+  const first = s ? String.fromCodePoint(s.codePointAt(0)) : '';
+  return first + s.slice(first.length).replace(/[aeiouy]/g, '');
+}
+const head3 = s => [...s].slice(0, 3).join('');   // a shard key: the first 3 characters (as pipeline/*.py slice them)
+const sounds = new Map();
+function soundShard(key) {   // a missing file (no names with that start) is remembered as empty; a failed fetch is tried again
+  if (!sounds.has(key)) sounds.set(key, fetch(`search/${encodeURIComponent('~' + key)}.json?v=${SV}`)
+    .then(r => (r.ok ? r.json() : r.status === 404 ? {} : Promise.reject(new Error(r.status)))).catch(() => { sounds.delete(key); return {}; }));
+  return sounds.get(key);
+}
+async function soundAlike(q, filters, seen) {   // rows whose names sound like q: _sound 1 = the whole name, 2 = its start
+  const sk = skeleton(q), n = [...sk].length;
+  if (n < 3 || [...norm(q)].length < 4 || /\d/.test(q)) return [];   // like the index: no short names, no codes
+  const want = [];
+  for (const [key, list] of Object.entries(await soundShard(head3(sk)))) {   // a whole name that sounds the same counts only
+    for (const [s, i] of list) if (s.startsWith(sk)) want.push({ key, i, how: s === sk && n >= 4 ? 1 : 2, len: s.length });   // for 4+ letters: Hebbal ≠ Hubli
+  }
+  want.sort((a, b) => a.how - b.how || a.len - b.len);
+  const top = want.slice(0, 80);
+  const got = Object.fromEntries(await Promise.all([...new Set(top.map(w => w.key))].slice(0, 8).map(async k => [k, await shard(k)])));
+  const out = [];
+  for (const w of top) {
+    const r = got[w.key]?.[w.i], id = r && `${r.l}:${r.f}:${r.v ?? ''}`;
+    if (!r || !BY[r.l] || seen.has(id)) continue;
+    if (filters.length) { r._p ||= norm(r.p); if (!filters.every(f => r._p.includes(f))) continue; }
+    seen.add(id);
+    out.push({ ...r, _sound: w.how });
+  }
+  return out;
+}
 async function search(text) {
   const spot = await codeSearch(text);
   if (spot) return [{ spot, l: '_spot', n: spot.code, p: `${spot.kind} · ${spot.lat.toFixed(5)}, ${spot.lng.toFixed(5)}` }];
   const [first, ...rest] = text.split(',');
   const nq = norm(first), filters = rest.map(norm).filter(Boolean);
   if (nq.length < 3) return null;
-  const rows = await shard(nq.slice(0, 3));
+  const sk = skeleton(first);
+  if ([...sk].length >= 3 && !/\d/.test(first)) soundShard(head3(sk));   // start loading the sound-alike index alongside
+  const rows = await shard(head3(nq));
   const order = Object.fromEntries([...LAYERS.map((l, i) => [l.id, i]), ...PLACES.map(l => [l.id, LAYERS.length])]);   // places: one group
   const ctr = viewCenter(), k = Math.cos(ctr.lat * Math.PI / 180);
   const far = r => {   // squared distance (degrees) from the middle of the map
     const c = r.c || (r.b && [(r.b[0] + r.b[2]) / 2, (r.b[1] + r.b[3]) / 2]);
     return c ? ((((c[0] - ctr.lng + 540) % 360) - 180) * k) ** 2 + (c[1] - ctr.lat) ** 2 : 1e9;
   };
-  const out = [];
+  const out = [], seen = new Set();
   for (const r of rows) {
     if (!BY[r.l]) continue;
     r._n ||= norm(r.n);
     if (!r._n.startsWith(nq)) continue;
     if (filters.length) { r._p ||= norm(r.p); if (!filters.every(f => r._p.includes(f))) continue; }
-    out.push(r);
+    out.push(r); seen.add(`${r.l}:${r.f}:${r.v ?? ''}`);
   }
-  // exact names first; then by level; stations and airports by importance (i); shorter names; nearest the map.
-  // For a station or airport, an exact alternate name counts only if it is a code (BLR, VOBG, SBC): an old name or a
-  // keyword such as the city it serves ("Bengaluru" for HAL Airport) must not push the districts down.
-  const exact = r => r._n === nq && !(r.d && BY[r.l]?.kind === 'place' && !/^[A-Z0-9]{2,5}$/.test(r.n));
-  out.sort((a, b) => exact(b) - exact(a) || order[a.l] - order[b.l] || (a.i ?? 0) - (b.i ?? 0) || a.n.length - b.n.length
-    || far(a) - far(b) || a.n.localeCompare(b.n));
+  // Ranking: how well the name matches plus how big the place is, so a district that sounds like the query (Tumkur:
+  // Tumakuru) comes before a village that matches it exactly, and a code typed exactly (BLR, SBC) comes first.
+  //   match: exact 0; starts with the query, or the whole name sounds the same 1.5; starts the way the query sounds 3
+  //   level: district or bigger 0, taluk 1, other areas (constituencies, PIN areas, police limits, wards) 2, village or place 3.5
+  // For a station or airport, an exact alternate name counts as exact only if it is a code: an old name or a keyword such
+  // as the city it serves ("Bengaluru" for HAL Airport) must not push the districts down.
+  for (const r of await soundAlike(first, filters, seen).catch(() => [])) out.push(r);
+  const place = r => BY[r.l]?.kind === 'place', code = r => r.d && place(r) && /^[A-Z0-9]{2,5}$/.test(r.n);
+  const LEVEL = { country: 0, state: 0, district: 0, taluk: 1, village: 3.5 };
+  const match = r => (r._sound ? (r._sound === 1 ? 1.5 : 3) : r._n === nq && !(r.d && place(r) && !code(r)) ? 0 : 1.5);
+  const score = r => (!r._sound && r._n === nq && code(r) ? -1 : match(r) + (place(r) ? 3.5 : LEVEL[r.l] ?? 2));
+  out.sort((a, b) => score(a) - score(b) || !!a._sound - !!b._sound || order[a.l] - order[b.l] || (a.i ?? 0) - (b.i ?? 0)
+    || a.n.length - b.n.length || far(a) - far(b) || a.n.localeCompare(b.n));
   return out.slice(0, 40);
 }
 function setupSearch() {
@@ -1190,28 +1241,295 @@ function fmtArea(m2) {
 function addPoint(ll) { mPts.push([ll.lng, ll.lat]); drawMeasure(); }
 function drawMeasure() {
   if (!map || !map.getSource('measure')) return;
-  const f = mPts.map(c => ({ type: 'Feature', geometry: { type: 'Point', coordinates: c } }));
+  const dots = mRoute && mPts.length > 1 ? [mPts[0], mPts[mPts.length - 1]] : mPts;   // a route from a file: its two ends
+  const f = dots.map(c => ({ type: 'Feature', geometry: { type: 'Point', coordinates: c } }));
   if (mPts.length > 1) f.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: mPts } });
-  if (mPts.length > 2) f.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...mPts, mPts[0]]] } });
+  if (mPts.length > 2 && !mRoute) f.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...mPts, mPts[0]]] } });
   map.getSource('measure').setData({ type: 'FeatureCollection', features: f });
   let d = 0; for (let i = 1; i < mPts.length; i++) d += dist(mPts[i - 1], mPts[i]);
   $('#mDist').textContent = fmtDist(d);
-  $('#mArea').textContent = mPts.length > 2 ? `Area ${fmtArea(area(mPts))}` : '';
+  $('#mArea').textContent = mPts.length > 2 && !mRoute ? `Area ${fmtArea(area(mPts))}` : '';
 }
 function setMeasure(on) {
   measuring = on;
   $('#measureBtn').classList.toggle('on', on);
   $('#measureBar').hidden = !on;
-  if (on) { closeSheet(); closePanel(); toast('Tap the map to measure'); }
-  else { mPts = []; drawMeasure(); }
+  if (on) { closeSheet(); closePanel(); toast('Tap the map to measure, or open a GPX or KML route'); }
+  else { mPts = []; mRoute = false; mName = null; drawMeasure(); }
   if (map) map.getCanvas().style.cursor = on ? 'crosshair' : '';
+}
+
+/* ------------------------------------------------------------------ trek planner */
+// A route is the measure tool's points (tapped on the map) or a GPX / KML / GeoJSON file. The sheet gives its length,
+// climb, elevation profile and walking time, the borders it crosses, the protected areas it enters and road warnings near it.
+let route = null;   // the route in the sheet: {my, pts, name, samples, total, hs, x, y, at, ptHs}
+function sampleRoute(pts, max, minStep) {   // points every `step` metres along the route (at most ~max), with the distance to each
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += dist(pts[i - 1], pts[i]);
+  const step = Math.max(total / max, minStep), out = [{ c: pts[0], d: 0 }];
+  let carried = 0, along = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], seg = dist(a, b);
+    let t = step - carried;
+    while (t <= seg) {
+      const k = t / seg;
+      out.push({ c: [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k], d: along + t });
+      t += step;
+    }
+    carried = seg - (t - step);
+    along += seg;
+  }
+  if (out[out.length - 1].d < total - 1) out.push({ c: pts[pts.length - 1], d: total });
+  return { samples: out, total };
+}
+function climbOf(hs) {   // climb and descent, ignoring wobbles under 5 m (elevation data noise)
+  let up = 0, down = 0, ref = hs.find(Number.isFinite);
+  for (const h of hs) {
+    if (!Number.isFinite(h)) continue;
+    if (h - ref >= 5) { up += h - ref; ref = h; } else if (ref - h >= 5) { down += ref - h; ref = h; }
+  }
+  return { up, down };
+}
+// Naismith's rule: 5 km an hour, plus an hour for every 600 m climbed
+function walkTime(m, up) {
+  const h = m / 5000 + up / 600, hh = Math.floor(h), mm = Math.round((h - hh) * 60 / 5) * 5;
+  return mm === 60 ? `${hh + 1} h` : hh ? `${hh} h${mm ? ` ${mm} min` : ''}` : `${Math.max(mm, 5)} min`;
+}
+async function pool(items, n, fn) {   // fn over items, n at a time (OpenFreeMap asks apps for at most 4 parallel requests)
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) await fn(items[next++]); }));
+}
+async function lookupMany(pts) {   // lookup() on the levels (country … village) for many points, reading each tile once
+  const out = pts.map(() => ({})), cache = new Map();
+  await Promise.all(LAYERS.filter(L => LEVELS.includes(L.id)).flatMap(L => L.keys.map(async key => {
+    try {
+      const p = PM[key], h = HEAD[key] || (HEAD[key] = await p.getHeader());
+      for (let i = 0; i < pts.length; i++) {
+        const [lng, lat] = pts[i];
+        if (out[i][L.id] || lng < h.minLon || lng > h.maxLon || lat < h.minLat || lat > h.maxLat) continue;
+        const t = MVT.tileAt(lng, lat, h.maxZoom), k = `${key}/${t.z}/${t.x}/${t.y}`;
+        if (!cache.has(k)) cache.set(k, p.getZxy(t.z, t.x, t.y).then(r => (r?.data ? MVT.decode(r.data, L.id, 3) : null), () => null));
+        const D = await cache.get(k), f = D && MVT.hitsIn(D, t)[0];
+        if (f) out[i][L.id] = f;
+      }
+    } catch (e) { console.warn('lookupMany', key, e); }
+  })));
+  return out;
+}
+async function alongRoute(samples) {   // protected areas the route enters and road warnings near it (OpenFreeMap zoom 14)
+  const tiles = new Map();
+  for (const s of samples) {
+    const t = MVT.tileAt(s.c[0], s.c[1], 14), k = `${t.x}/${t.y}`;
+    if (!tiles.has(k)) tiles.set(k, []);
+    tiles.get(k).push({ s, t });
+  }
+  let keys = [...tiles.keys()];
+  const partial = keys.length > 40;   // a long route: an even spread of 40 tiles (each one is a download)
+  if (partial) keys = Array.from({ length: 40 }, (_, j) => keys[Math.floor(j * keys.length / 40)]);
+  const reach = Math.min(150, (samples[1]?.d ?? 40) / 2 + 30), parks = new Map(), warns = [];
+  await pool(keys, 4, async k => {
+    const list = tiles.get(k), buf = await omtTile(14, list[0].t.x, list[0].t.y).catch(() => null);
+    if (!buf || !buf.length) return;
+    const tileM = 40075016.686 * Math.cos(list[0].s.c[1] * Math.PI / 180) / 2 ** 14;
+    const P = MVT.decode(buf, 'park', 3), W = MVT.decode(buf, 'transportation', 2, p => hazardOf(p)), near = reach / tileM * W.extent;
+    for (const { s, t } of list) {
+      for (const h of MVT.hitsIn(P, t)) {
+        const name = h.props.name_en || h.props.name || h.props['name:latin'] || '', cls = String(h.props.class || ''), id = name || cls;
+        if (!parks.has(id) || parks.get(id).d > s.d) parks.set(id, { name, cls, d: s.d });
+      }
+      for (const f of MVT.linesNear(W, t, near)) warns.push({ kind: hazardOf(f.props), d: s.d });
+    }
+  });
+  const last = {}, hazards = warns.sort((a, b) => a.d - b.d).filter(w => {   // one warning per kind within 300 m of route
+    if (w.d - (last[w.kind] ?? -1e9) < 300) return false;
+    last[w.kind] = w.d; return true;
+  });
+  return { parks: [...parks.values()].sort((a, b) => a.d - b.d), hazards, partial };
+}
+const PW = 360, PH = 132, PP = { l: 44, r: 10, t: 10, b: 22 };   // profile drawing size and margins
+function profileSVG(samples, hs) {
+  const ok = hs.map((h, i) => [samples[i].d, h]).filter(([, h]) => Number.isFinite(h));
+  if (ok.length < 2) return null;
+  const lo = Math.min(...ok.map(p => p[1])), hi = Math.max(...ok.map(p => p[1]));
+  const span = Math.max(hi - lo, 20), base = lo - (span - (hi - lo)) / 2, total = samples[samples.length - 1].d || 1;
+  const x = d => PP.l + (PW - PP.l - PP.r) * d / total, y = h => PP.t + (PH - PP.t - PP.b) * (1 - (h - base) / span);
+  const every = Math.ceil(ok.length / 400), top = ok.findIndex(p => p[1] === hi), low = ok.findIndex(p => p[1] === lo);   // ~400 points drawn
+  const drawn = ok.filter((_, i) => i % every === 0 || i === ok.length - 1 || i === top || i === low);
+  const line = drawn.map(([d, h], i) => `${i ? 'L' : 'M'}${x(d).toFixed(1)},${y(h).toFixed(1)}`).join('');
+  const fill = `${line}L${x(ok[ok.length - 1][0]).toFixed(1)},${PH - PP.b}L${x(ok[0][0]).toFixed(1)},${PH - PP.b}Z`;
+  const fmt = m => Math.round(m).toLocaleString('en-IN');
+  return { x, y, svg: `<svg class="profile" viewBox="0 0 ${PW} ${PH}" tabindex="0" role="img"
+    aria-label="Elevation profile, ${fmt(lo)} to ${fmt(hi)} metres over ${fmtDist(total)}. Use the arrow keys to move along it.">
+    <path d="${fill}" fill="rgba(146,64,14,.16)"/><path d="${line}" fill="none" stroke="#92400e" stroke-width="2" stroke-linejoin="round"/>
+    <line class="axis" x1="${PP.l}" x2="${PW - PP.r}" y1="${PH - PP.b}" y2="${PH - PP.b}"/>
+    <text x="${PP.l - 5}" y="${y(hi) + 4}" text-anchor="end">${fmt(hi)} m</text><text x="${PP.l - 5}" y="${y(lo) + 1}" text-anchor="end">${fmt(lo)} m</text>
+    <text x="${PP.l}" y="${PH - 6}">0</text><text x="${PW - PP.r}" y="${PH - 6}" text-anchor="end">${fmtDist(total)}</text>
+    <g class="cur" style="display:none"><line y1="${PP.t}" y2="${PH - PP.b}"/><circle r="4.5"/></g></svg>` };
+}
+function setRouteAt(c) {   // the point on the map that matches the place on the profile
+  const s = map?.getSource('route-at');
+  if (s) s.setData({ type: 'FeatureCollection', features: c ? [{ type: 'Feature', geometry: { type: 'Point', coordinates: c } }] : [] });
+}
+function routeCursor(i) {
+  const s = route?.samples?.[i], svg = $('#sheet svg.profile');
+  if (!s || !svg || !route.x) return;
+  route.at = i;
+  const h = route.hs[i], X = route.x(s.d).toFixed(1), g = svg.querySelector('.cur'), l = g.querySelector('line'), c = g.querySelector('circle');
+  g.style.display = '';
+  l.setAttribute('x1', X); l.setAttribute('x2', X);
+  if (Number.isFinite(h)) { c.setAttribute('cx', X); c.setAttribute('cy', route.y(h).toFixed(1)); c.style.display = ''; } else c.style.display = 'none';
+  const at = $('#profAt');
+  if (at) at.textContent = `At ${fmtDist(s.d)}: ${Number.isFinite(h) ? `${Math.round(h).toLocaleString('en-IN')} m above sea level` : 'height not available'}`;
+  setRouteAt(s.c);
+}
+function scrubProfile(e) {   // tap or drag on the profile (or hover with a mouse)
+  const svg = e.target.closest?.('svg.profile');
+  if (!svg || !route?.x) return;
+  const r = svg.getBoundingClientRect(), S = route.samples;
+  const d = Math.max(0, Math.min(1, ((e.clientX - r.left) / r.width * PW - PP.l) / (PW - PP.l - PP.r))) * route.total;
+  let i = 0;
+  while (i < S.length - 1 && S[i + 1].d <= d) i++;
+  if (i < S.length - 1 && S[i + 1].d - d < d - S[i].d) i++;
+  routeCursor(i);
+}
+
+// GPX (tracks, then routes, then waypoints), KML (the longest line; Google Earth's gx:Track too) or GeoJSON (the longest line)
+function parseTrack(text) {
+  const ok = (lng, lat) => (Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? [lng, lat] : null);
+  const longest = lines => lines.filter(l => l.length > 1).sort((a, b) => b.length - a.length)[0] || [];
+  if (/^\s*[{[]/.test(text)) {
+    let j; try { j = JSON.parse(text); } catch { return []; }
+    const lines = [], walk = g => {
+      if (!g || typeof g !== 'object') return;
+      if (g.type === 'FeatureCollection') (g.features || []).forEach(walk);
+      else if (g.type === 'Feature') walk(g.geometry);
+      else if (g.type === 'GeometryCollection') (g.geometries || []).forEach(walk);
+      else if (g.type === 'LineString') lines.push(g.coordinates);
+      else if (g.type === 'MultiLineString') lines.push(...g.coordinates);
+    };
+    walk(j);
+    return longest(lines.map(l => (l || []).map(c => ok(+c[0], +c[1])).filter(Boolean)));
+  }
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.querySelector('parsererror')) return [];
+  for (const tag of ['trkpt', 'rtept', 'wpt']) {
+    const pts = [...doc.getElementsByTagNameNS('*', tag)].map(e => ok(+e.getAttribute('lon'), +e.getAttribute('lat'))).filter(Boolean);
+    if (pts.length > 1) return pts;
+  }
+  const lines = [...doc.getElementsByTagNameNS('*', 'coordinates')].map(n => n.textContent.trim().split(/\s+/)
+    .map(t => { const [a, b] = t.split(',').map(Number); return ok(a, b); }).filter(Boolean));
+  lines.push([...doc.getElementsByTagNameNS('*', 'coord')].map(n => { const [a, b] = n.textContent.trim().split(/\s+/).map(Number); return ok(a, b); }).filter(Boolean));
+  return longest(lines);
+}
+function simplify(pts, tolM = 2) {   // drop points within ~2 m of the line through their neighbours (Douglas-Peucker)
+  if (pts.length <= 2) return pts;
+  const keep = new Uint8Array(pts.length), stack = [[0, pts.length - 1]];
+  keep[0] = keep[pts.length - 1] = 1;
+  const off = (p, a, b) => {   // metres from p to segment ab (flat approximation, fine at this scale)
+    const k = Math.cos(rad(p[1])) * 111320, m = 110540;
+    const ax = (a[0] - p[0]) * k, ay = (a[1] - p[1]) * m, bx = (b[0] - p[0]) * k, by = (b[1] - p[1]) * m;
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy, t = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+    return Math.hypot(ax + t * dx, ay + t * dy);
+  };
+  while (stack.length) {
+    const [i, j] = stack.pop();
+    let best = -1, at = -1;
+    for (let k = i + 1; k < j; k++) { const d = off(pts[k], pts[i], pts[j]); if (d > best) { best = d; at = k; } }
+    if (best > tolM) { keep[at] = 1; stack.push([i, at], [at, j]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+function gpxOf(pts, hs, name) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Boundary Maps" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><trkseg>
+${pts.map((c, i) => `<trkpt lat="${c[1].toFixed(6)}" lon="${c[0].toFixed(6)}">${Number.isFinite(hs?.[i]) ? `<ele>${hs[i].toFixed(1)}</ele>` : ''}</trkpt>`).join('\n')}
+</trkseg></trk></gpx>`;
+}
+function kmlLine(pts, name) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${esc(name)}</name>
+<Style id="r"><LineStyle><color>ff0e4092</color><width>4</width></LineStyle></Style>
+<Placemark><name>${esc(name)}</name><styleUrl>#r</styleUrl><LineString><tessellate>1</tessellate><coordinates>${pts.map(c => `${c[0]},${c[1]}`).join(' ')}</coordinates></LineString></Placemark>
+</Document></kml>`;
+}
+function exportRoute(fmt) {
+  if (!route) return;
+  if (fmt === 'kml') return saveBlob(new Blob([kmlLine(route.pts, route.name)], { type: 'application/vnd.google-earth.kml+xml' }), `${fileSafe(route.name)}.kml`);
+  saveBlob(new Blob([gpxOf(route.pts, route.ptHs, route.name)], { type: 'application/gpx+xml' }), `${fileSafe(route.name)}.gpx`);
+}
+const ALONG = { country: 'Countries', state: 'States / provinces', district: 'Districts', taluk: 'Taluks / tehsils', village: 'Villages' };
+async function routeSheet(pts, name = 'Your route') {
+  if (pts.length < 2) return toast('Add at least two points, or open a GPX or KML file');
+  const my = ++sheetSeq, fmt = m => Math.round(m).toLocaleString('en-IN');
+  closePanel(); select(null);
+  const { samples, total } = sampleRoute(pts, 2000, 25);   // every 25 to 50 m (more on longer routes): climb and heights
+  route = { my, pts: pts.slice(), name, samples, total, hs: [], x: null, y: null, at: null, ptHs: null };
+  openSheet(`<h2 class="sh-title">${esc(name)}</h2><div class="sh-sub">${fmtDist(total)}</div><div class="loading" id="routeStatus">Working out heights along the route…</div>`);
+  const hs = route.hs;
+  for (let i = 0; i < samples.length; i++) {   // in order along the route, so each elevation tile is read once
+    hs.push(await heightAt(samples[i].c[0], samples[i].c[1], true).catch(() => null));
+    if (my !== sheetSeq) return;
+    if (i % 100 === 99) { const st = $('#routeStatus'); if (st) st.textContent = `Working out heights along the route… ${Math.round(100 * i / samples.length)}%`; }
+  }
+  const known = hs.filter(Number.isFinite), { up, down } = climbOf(hs), prof = profileSVG(samples, hs);
+  if (prof) { route.x = prof.x; route.y = prof.y; }
+  openSheet(`<h2 class="sh-title">${esc(name)}</h2>
+    <div class="sh-sub">${fmtDist(total)}${known.length ? ` · ↑ ${fmt(up)} m climb · ↓ ${fmt(down)} m descent` : ''}</div>
+    ${prof ? `${prof.svg}<div class="prof-at" id="profAt" aria-live="polite">Tap or drag on the profile to see that point on the map.</div>` : ''}
+    <div class="rows">${known.length ? plainRow('#92400e', 'Highest point', `${fmt(Math.max(...known))} m`) + plainRow('#92400e', 'Lowest point', `${fmt(Math.min(...known))} m`) : ''}
+      ${plainRow('#0f766e', 'Walking time', `About ${walkTime(total, up)}`, 'Naismith’s rule: 5 km an hour, plus an hour for every 600 m climbed. Allow for breaks, terrain and weather.')}</div>
+    ${known.length ? '' : '<div class="note">Heights are not available for this route.</div>'}
+    <h3 class="sh-h">Along the way</h3><div class="rows" id="alongRows"><div class="loading">Finding the places this route passes through…</div></div>
+    <div class="actions"><button data-act="route-gpx">${ICON.down}GPX</button><button data-act="route-kml">${ICON.down}KML (Google Earth)</button></div>
+    <div class="note">Heights from 30 m elevation data. Check trail conditions, permits and the weather with local authorities before you go.</div>`);
+  // heights at the route's own points, for the GPX file (in the background; a long track gets none)
+  if (route.pts.length <= 3000) (async () => {
+    const out = [];
+    for (const c of route.pts) { out.push(await heightAt(c[0], c[1], true).catch(() => null)); if (route?.my !== my || sheetSeq !== my) return; }
+    route.ptHs = out;
+  })();
+  const borders = sampleRoute(pts, 600, 100);   // borders every 100 m (further apart on routes over 60 km)
+  const [hits, env] = await Promise.all([lookupMany(borders.samples.map(s => s.c)).catch(() => null), alongRoute(samples).catch(() => null)]);
+  if (my !== sheetSeq) return;
+  const rows = [];
+  if (hits) {
+    for (const id of [...LEVELS].reverse()) {
+      const names = [];
+      for (const h of hits) { const n = h[id]?.props.name; if (n && names[names.length - 1] !== n) names.push(n); }
+      const list = [...new Set(names)];
+      if (list.length) rows.push(plainRow(BY[id]?.color || '#334155', ALONG[id], list.slice(0, 12).join(' → ') + (list.length > 12 ? ` → … (${list.length} in all)` : '')));
+    }
+  }
+  if (env?.parks.length) rows.push(plainRow('#16a34a', 'Protected areas', env.parks.map(p => `${p.name || parkKind(p.cls)} (at ${fmtDist(p.d)})`).join(', '),
+    'Entry may need a permit: check with the park or forest authority before you go'));
+  if (env?.hazards.length) rows.push(plainRow('#dc2626', 'Road warnings near the route', env.hazards.slice(0, 8).map(w => `${HAZARDS[w.kind][0]} at ${fmtDist(w.d)}`).join(' · '),
+    'From OpenStreetMap: check on the ground'));
+  if (env?.partial) rows.push('<div class="note">This is a long route: protected areas and road warnings were checked at points spread along it.</div>');
+  const gap = borders.samples[1]?.d || 0;
+  if (hits && gap > 300) rows.push(`<div class="note">Borders were checked every ${fmtDist(gap)} along this long route, so very small villages may be missing.</div>`);
+  const box = $('#alongRows');
+  if (box) box.innerHTML = rows.join('') || '<div class="note">No mapped borders along this route.</div>';
+}
+let mRoute = false, mName = null;   // the measure points came from a file: draw them as a route (no area), keep its name
+async function openTrackFile(file) {
+  if (!file) return;
+  if (file.size > 30e6) return toast('That file is too large (over 30 MB)');
+  let pts = parseTrack(await file.text());
+  if (pts.length < 2) return toast('No route found in that file. GPX tracks or routes, KML lines and GeoJSON lines work.');
+  pts = simplify(pts);
+  if (pts.length > 5000) { const k = (pts.length - 1) / 4999; pts = Array.from({ length: 5000 }, (_, i) => pts[Math.round(i * k)]); }
+  if (!measuring) setMeasure(true);
+  mPts = pts; mRoute = true; mName = file.name.replace(/\.(gpx|kml|geojson|json)$/i, '') || 'Route';
+  drawMeasure();
+  if (map) { const b = bboxOf({ coordinates: mPts }); map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: fitPad(), maxZoom: 15, duration: 900 }); }
+  routeSheet(mPts, mName);
 }
 
 /* ------------------------------------------------------------------ panels */
 function openPanel(html) { $('#results').hidden = true; $('#panelBody').innerHTML = html; $('#panel').hidden = false; }   // results sit above panels
 function closePanel() { $('#panel').hidden = true; }
-function openSheet(html) { $('#sheetBody').innerHTML = html; $('#sheet').hidden = false; }
-function closeSheet() { $('#sheet').hidden = true; }
+function openSheet(html) { setRouteAt(null); $('#sheetBody').innerHTML = html; $('#sheet').hidden = false; }
+function closeSheet() { setRouteAt(null); $('#sheet').hidden = true; }
 
 function setVisible(id, on) {
   on ? visible.add(id) : visible.delete(id);
@@ -1236,7 +1554,7 @@ function aboutPanel() {
   openPanel(`<h2>Boundary Maps</h2>
     <p>Borders that change as you zoom: country, state, district, taluk and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits, Bengaluru wards and sea borders. Tap anywhere, on land or at sea, to see every jurisdiction for that spot and its height above sea level.</p>
     <p>Map views (Layers button) show every road with highway numbers, railways and stations worldwide, airports worldwide, rivers and lakes, and terrain with contour lines and 3D. Tap a station or airport for its details. Outside India, the sheet shows the nearest postal code.</p>
-    <p>Anywhere in the world, the sheet warns about roads and bridges under construction, fords and closed roads nearby, says when a spot is inside a national park or other protected area, and gives the spot's Plus Code, UTM and MGRS grid references (and DIGIPIN in India). Search accepts any of these, or coordinates. <b>SOS</b> finds you by GPS and shows the local emergency numbers, with a message about where you are to send by SMS or WhatsApp.</p>
+    <p>Anywhere in the world, the sheet warns about roads and bridges under construction, fords and closed roads nearby, says when a spot is inside a national park or other protected area, and gives the spot's Plus Code, UTM and MGRS grid references (and DIGIPIN in India). Search accepts any of these, or coordinates, and copes with other spellings and old names (Tumkur, Bangalore, Belgaum). <b>Trek planner</b>: with the measure tool, tap out a route or open a GPX, KML or GeoJSON file, then Profile shows its climb, an elevation profile, walking time, the villages, taluks and districts it passes through, protected areas and road warnings along it, and saves it as GPX or KML. <b>SOS</b> finds you by GPS and shows the local emergency numbers, with a message about where you are to send by SMS or WhatsApp.</p>
     <p>Roads, railways and places come from OpenStreetMap, which volunteers keep up to date. If a road is missing, use “Add a missing road or place” in the sheet: it leaves a note on OpenStreetMap at that spot for volunteer mappers. Once someone maps it, it appears here after the next map update.</p>
     <p>${[['village', 'villages'], ['taluk', 'taluks / tehsils'], ['district', 'districts'], ['ac', 'assembly constituencies'], ['pin', 'PIN code areas']].filter(([id]) => n(id)).map(([id, t]) => `<b>${n(id)}</b> ${t}`).join(' · ')}</p>
     <h3>Data sources</h3><ul>${src}<li>Base map, roads, railways and water © OpenStreetMap contributors, OpenFreeMap</li>
@@ -1341,6 +1659,8 @@ function bindEarly() {
       if (a === 'save') toggleSave();
       if (a === 'help-share') shareText(helpText);
       if (a === 'help-copy') copyText(helpText, 'Copied your location');
+      if (a === 'route-gpx') exportRoute('gpx');
+      if (a === 'route-kml') exportRoute('kml');
     }
   });
   $('#sheet').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-show]')) e.target.click(); });
@@ -1358,7 +1678,18 @@ function bindUI() {
   };
   $('#measureBtn').onclick = () => setMeasure(!measuring);
   $('#mUndo').onclick = () => { mPts.pop(); drawMeasure(); };
-  $('#mClear').onclick = () => { mPts = []; drawMeasure(); };
+  $('#mClear').onclick = () => { mPts = []; mRoute = false; mName = null; drawMeasure(); };
+  $('#mProfile').onclick = () => routeSheet(mPts.slice(), mRoute ? mName : 'Your route');
+  $('#mOpen').onclick = () => $('#mFile').click();
+  $('#mFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; openTrackFile(f).catch(err => { console.warn(err); toast('Could not read that file'); }); };
+  $('#sheet').addEventListener('pointerdown', scrubProfile);
+  $('#sheet').addEventListener('pointermove', e => { if (e.pointerType === 'mouse' || e.buttons) scrubProfile(e); });
+  $('#sheet').addEventListener('keydown', e => {
+    if (!e.target.matches?.('svg.profile') || !route?.x || !/^Arrow(Left|Right)$/.test(e.key)) return;
+    e.preventDefault();
+    const n = route.samples.length, step = Math.max(1, Math.round(n / 40));
+    routeCursor(Math.max(0, Math.min(n - 1, (route.at ?? -1) + (e.key === 'ArrowRight' ? step : -step))));
+  });
   $('#mDone').onclick = () => setMeasure(false);
   $('#panel').addEventListener('click', e => {
     if (e.target.closest('[data-close]')) return closePanel();

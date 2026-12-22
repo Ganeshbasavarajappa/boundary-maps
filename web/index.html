@@ -35,8 +35,9 @@
 <div id="hint" aria-live="polite"></div>
 
 <section id="measureBar" hidden>
-  <div><b id="mDist">0 m</b><span id="mArea"></span><small>Tap the map to add points</small></div>
-  <button id="mUndo">Undo</button><button id="mClear">Clear</button><button id="mDone" class="primary">Done</button>
+  <div class="m-row"><div class="m-read"><b id="mDist">0 m</b><span id="mArea"></span><small>Tap the map to add points</small></div><button id="mDone" class="primary">Done</button></div>
+  <div class="m-row m-tools"><button id="mUndo">Undo</button><button id="mClear">Clear</button><button id="mProfile" title="Climb, elevation profile and places along the route">Profile</button><button id="mOpen" title="Open a GPX, KML or GeoJSON route">Open file</button></div>
+  <input type="file" id="mFile" class="vh" tabindex="-1" aria-hidden="true">
 </section>
 
 <aside id="panel" class="card" hidden>

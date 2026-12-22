@@ -25,9 +25,9 @@
 - [x] Location codes: Plus Code, UTM/MGRS, DIGIPIN, degrees; search by any of them (#21)
 - [x] SOS: GPS fix, the local emergency numbers (240 countries), a message to send (#22)
 - [x] Parks, reserves and forests view; the sheet says when a spot is inside one (#23)
-- [ ] Trek planner: distance, climb, elevation profile, places along a route (#24)
+- [x] Trek planner: distance, climb, elevation profile, places along a route (#24)
 - [ ] Save an area for offline use (#25)
-- [ ] Spelling-tolerant search (#26)
+- [x] Spelling-tolerant search (#26)
 - [ ] Boundary history slider (#27)
 
 ## Next (each is a GitHub issue)

@@ -12,7 +12,7 @@ setup (once):
 run:
   python tests/test_app.py          # prints checks; screenshots in tests/out/
 Synthetic terrain: 900 m everywhere with a 1,500 m hill at Nandi Hills (13.37, 77.68). Sea depth: 2,500 m everywhere."""
-import asyncio, io, re, subprocess, sys, time
+import asyncio, json, io, re, subprocess, sys, time
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -112,6 +112,7 @@ async def sheet_at(pg, at, wait_height=True):
 
 async def main():
     OUT.mkdir(exist_ok=True)
+    subprocess.run([sys.executable, str(ROOT / "pipeline/search_index.py"), str(ROOT / "web/search")], check=True)   # sound-alike index (deploy step)
     srv = subprocess.Popen([sys.executable, str(ROOT / "pipeline/serve.py"), str(PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.5)
     try:
@@ -208,6 +209,23 @@ async def main():
             await pg.wait_for_timeout(3000)
             check("poi=airport:" in await pg.evaluate("location.hash"), "a picked airport gets a shareable link")
             await pg.click("#sheetClose")
+            # spelling-tolerant search: old spellings, transliteration variants and renamed places
+            for q, want in (("Tumkur", "Tumakuru"), ("Chikmagalur", "Chikkamagaluru"), ("Hubli", "Hubballi"), ("Kolapur", "Kolhapur"),
+                            ("Belgaum", "Belgaum (Belagavi)"), ("Gulbarga", "Kalaburagi"), ("Bangalore", "Bengaluru")):
+                await pg.fill("#q", q)
+                await pg.wait_for_timeout(1500)
+                top = [(await pg.inner_text(f'#results li[data-i="{i}"]')).split("\n")[0] for i in range(3) if await pg.locator(f'#results li[data-i="{i}"]').count()]
+                check(any(want in t for t in top), f"search {q} finds {want} near the top (by name): {top}")
+            await pg.fill("#q", "Hassan")
+            await pg.wait_for_timeout(1500)
+            first = await pg.inner_text('#results li[data-i="0"]')
+            check(first.startswith("Hassan") and "District" in first, f"a name typed right still comes first: {first[:40]!r}")
+            for q, want in (("Hebbal", "Hebbal"), ("560001", "PIN")):   # a short sound-alike (Hubballi) or a code never comes first
+                await pg.fill("#q", q)
+                await pg.wait_for_timeout(1500)
+                first = await pg.inner_text('#results li[data-i="0"]')
+                check(want in first and "Hubballi" not in first, f"search {q}: the exact match comes first: {first[:50]!r}")
+            await pg.fill("#q", "")
             await pg.evaluate("location.hash='#map=14.2/13.008/77.62'")
             await pg.wait_for_timeout(3500)
             await pg.screenshot(path=OUT / "roads.png")
@@ -258,6 +276,74 @@ async def main():
             await pg.wait_for_timeout(3500)
             await pg.screenshot(path=OUT / "parks.png")
             check(pixels(OUT / "parks.png", (21, 128, 61), 50) > 150, "the parks view outlines the national park")
+
+            # trek planner: a GPX route over the test hill (900 m plain, 1,500 m top at 13.37, 77.68)
+            def gpx(pts):
+                return ('<?xml version="1.0"?><gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>'
+                        + "".join(f'<trkpt lat="{la:.4f}" lon="{lo:.4f}"/>' for la, lo in pts) + "</trkseg></trk></gpx>").encode()
+            async def open_route(name, data, mime="application/gpx+xml"):
+                await pg.set_input_files("#mFile", files=[{"name": name, "mimeType": mime, "buffer": data}])
+            await pg.evaluate("location.hash='#map=11/13.37/77.68'")
+            await pg.wait_for_timeout(1500)
+            await pg.click("#measureBtn")
+            await open_route("Nandi hills.gpx", gpx([(13.37, 77.60 + i * 0.002) for i in range(81)]))
+            await pg.wait_for_selector("#sheet svg.profile", timeout=30000)
+            t = await pg.inner_text("#sheetBody")
+            m = re.search(r"([\d.]+) km · ↑ ([\d,]+) m climb · ↓ ([\d,]+) m descent", t)
+            check(m is not None and abs(float(m[1]) - 17.33) < 0.1 and 480 <= int(m[2].replace(",", "")) <= 540 and 480 <= int(m[3].replace(",", "")) <= 540,
+                  f"a GPX route: length, climb and descent over the hill: {m and m.group(0)}")
+            check("Nandi hills" in t and re.search(r"Highest point\s*1,(49\d|50\d) m", t) is not None and re.search(r"About 4 h (1[05]|2[05]) min", t) is not None,
+                  f"the route sheet names the file and gives the highest point and walking time: {t[:150]!r}")
+            await pg.wait_for_function("document.querySelector('#alongRows')?.textContent.includes('Districts')", timeout=30000)
+            t = await pg.inner_text("#alongRows")
+            check("Villages" in t and "→" in t, f"along the way: the villages the route passes through, in order: {t[:110]!r}")
+            box = await pg.eval_on_selector("#sheet svg.profile", "e => { const r = e.getBoundingClientRect(); return [r.x + r.width * (44 + 306 / 2) / 360, r.y + r.height / 2]; }")
+            await pg.mouse.move(*box)
+            at = await pg.inner_text("#profAt")
+            m = re.search(r"At ([\d.]+) km: ([\d,]+) m above sea level", at)
+            check(m is not None and abs(float(m[1]) - 8.67) < 0.3 and int(m[2].replace(",", "")) >= 1480, f"the profile cursor reads the top of the hill mid-way: {at!r}")
+            await pg.wait_for_timeout(800)
+            await pg.screenshot(path=OUT / "route_sheet.png")
+            await pg.screenshot(path=OUT / "route.png", clip={"x": 0, "y": 0, "width": 400, "height": 380})
+            check(pixels(OUT / "route.png", (146, 64, 14), 40) > 20, "the map marks the point under the profile cursor")
+            await pg.focus("#sheet svg.profile")
+            await pg.keyboard.press("ArrowRight")
+            check("At " in await pg.inner_text("#profAt"), "the profile cursor moves with the arrow keys")
+            async with pg.expect_download() as dl:
+                await pg.click('[data-act="route-gpx"]')
+            d = await dl.value
+            txt = Path(await d.path()).read_text()
+            check(d.suggested_filename == "Nandi_hills.gpx" and txt.count("<trkpt") == 2 and "<ele>" in txt, f"GPX download with heights: {d.suggested_filename}, {txt.count('<trkpt')} points")
+            async with pg.expect_download() as dl:
+                await pg.click('[data-act="route-kml"]')
+            d = await dl.value
+            txt = Path(await d.path()).read_text()
+            check(d.suggested_filename == "Nandi_hills.kml" and "<LineString>" in txt and "77.6,13.37" in txt, f"KML download of the route: {d.suggested_filename}")
+            kml = ('<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"><Document><Placemark><gx:Track>'
+                   + "".join(f"<gx:coord>{77.62 + i * 0.001:.3f} {13.30 + i * 0.001:.3f} 0</gx:coord>" for i in range(30)) + "</gx:Track></Placemark></Document></kml>")
+            await open_route("walk.kml", kml.encode(), "application/vnd.google-earth.kml+xml")
+            await pg.wait_for_function("document.querySelector('#sheet .sh-title')?.textContent === 'walk' && document.querySelector('#sheet svg.profile')", timeout=30000)
+            t = await pg.inner_text("#sheet .sh-sub")
+            check(re.search(r"^4\.[45]\d km", t) is not None, f"a Google Earth track (gx:coord) opens as a route: {t!r}")
+            geo = {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "LineString", "coordinates": [[77.640, 13.030], [77.640, 13.055]]}}]}
+            await open_route("ford walk.geojson", json.dumps(geo).encode(), "application/geo+json")
+            await pg.wait_for_function("document.querySelector('#alongRows')?.textContent.includes('Districts') && document.querySelector('#sheet .sh-title')?.textContent === 'ford walk'", timeout=30000)
+            t = await pg.inner_text("#alongRows")
+            check(re.search(r"Ford: the road crosses water at 1\.3\d km", t) is not None, f"a GeoJSON route across a ford warns about it: {t[-120:]!r}")
+            await open_route("park.gpx", gpx([(12.80, 77.50), (12.80, 77.66)]))
+            await pg.wait_for_function("document.querySelector('#alongRows')?.textContent.includes('Districts') && document.querySelector('#sheet .sh-title')?.textContent === 'park'", timeout=30000)
+            t = await pg.inner_text("#alongRows")
+            check("Bannerghatta National Park (at 4." in t, f"a route into a national park names it and where it enters: {t[-140:]!r}")
+            await open_route("notes.txt", b"hello", "text/plain")
+            await pg.wait_for_timeout(500)
+            check("No route found" in await pg.inner_text("#toast"), "a file without a route says so")
+            await pg.click("#sheetClose"); await pg.click("#mClear")
+            await pg.mouse.click(120, 420); await pg.mouse.click(280, 470)
+            await pg.click("#mProfile")
+            await pg.wait_for_function("document.querySelector('#sheet .sh-title')?.textContent === 'Your route' && document.querySelector('#sheet svg.profile')", timeout=30000)
+            check(re.search(r"\d", await pg.inner_text("#sheet .sh-sub")) is not None, "Profile works for a route tapped on the map")
+            await pg.click("#mDone")
+            await pg.click("#sheetClose")
             for q, la, ln, what in (("XHCV+JR", 12.9716, 77.5946, "a short Plus Code near the map"), ("39J-49L-L8T4", 28.6228, 77.2130, "DIGIPIN"),
                                     ("XHCV+JR Bengaluru", 12.9716, 77.5946, "a short Plus Code and a place"),
                                     ("8FW4V75V+8Q", 48.8584, 2.2945, "a Plus Code"), ("12.9716, 77.5946", 12.9716, 77.5946, "coordinates"),

@@ -148,5 +148,43 @@
     return out;
   }
 
-  window.MVT = { tileAt, hits, points, lines };
+  /** One layer of a tile, decoded once, for many lookups in the same tile (the samples along a route): the features of
+   *  `type` (2 lines, 3 polygons) that pass `keep(props)`, each with its rings and bounding box (tile units). */
+  function decode(buf, layerName, type, keep = () => true) {
+    const r = new R(new Uint8Array(buf)), D = { extent: 4096, feats: [] };
+    while (r.i < r.b.length) {
+      const tag = r.v(), f = tag >> 3, wt = tag & 7;
+      if (f !== 3) { r.skip(wt); continue; }
+      const L = layer(r.bytes());
+      if (L.name !== layerName) continue;
+      D.extent = L.extent;
+      for (const fb of L.features) {
+        const F = feature(fb, L);
+        if (F.type !== type || !keep(F.props)) continue;
+        const rs = rings(F.geom), box = [Infinity, Infinity, -Infinity, -Infinity];
+        for (const ring of rs) for (const [x, y] of ring) { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); }
+        D.feats.push({ id: F.id ?? F.props.fid, props: F.props, rings: rs, box });
+      }
+    }
+    return D;
+  }
+  /** hits() on a decoded polygon layer. */
+  function hitsIn(D, t) {
+    const px = t.fx * D.extent, py = t.fy * D.extent;
+    return D.feats.filter(F => px >= F.box[0] && px <= F.box[2] && py >= F.box[1] && py <= F.box[3] && inside(F.rings, px, py))
+      .map(F => ({ id: F.id, props: F.props }));
+  }
+  /** lines() on a decoded line layer, keeping those within `reach` tile units of the point. */
+  function linesNear(D, t, reach) {
+    const px = t.fx * D.extent, py = t.fy * D.extent, out = [];
+    for (const F of D.feats) {
+      if (px < F.box[0] - reach || px > F.box[2] + reach || py < F.box[1] - reach || py > F.box[3] + reach) continue;
+      let d = Infinity;
+      for (const part of F.rings) for (let i = 1; i < part.length; i++) d = Math.min(d, segDist(px, py, part[i - 1], part[i]));
+      if (d <= reach) out.push({ id: F.id, props: F.props, d, extent: D.extent });
+    }
+    return out;
+  }
+
+  window.MVT = { tileAt, hits, points, lines, decode, hitsIn, linesNear };
 })();
