@@ -40,6 +40,11 @@
   <input type="file" id="mFile" class="vh" tabindex="-1" aria-hidden="true">
 </section>
 
+<section id="yearBar" hidden aria-label="Borders in the past">
+  <div class="m-row"><label class="y-read">Borders in <input type="number" id="yearIn" inputmode="numeric" min="1" step="1" aria-label="Year (borders on 31 December of that year)"></label><span class="sp"></span><button id="yearDone" class="primary">Done</button></div>
+  <div class="m-row"><button id="yearPrev" aria-label="A year earlier">−</button><input type="range" id="yearRange" min="1600" max="2026" step="1" aria-label="Year"><button id="yearNext" aria-label="A year later">+</button></div>
+</section>
+
 <aside id="panel" class="card" hidden>
   <button class="close icon" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   <div id="panelBody"></div>

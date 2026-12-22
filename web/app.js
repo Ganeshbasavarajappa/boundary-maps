@@ -19,6 +19,10 @@ const DEM = { tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'], tileSize
   attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Terrain © Mapterhorn</a>' };
 // Sea depth for a tapped spot at sea: Mapzen terrain tiles on AWS Open Data (ETOPO1 bathymetry offshore)
 const BATHY = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+// OpenHistoricalMap (CC0): borders of the past, with their dates. Its lines and labels are drawn; its areas answer a tap.
+const OHM = { type: 'vector', url: 'https://vtiles.openhistoricalmap.org/maps/ohm.json' };
+const OHM_ADMIN = 'https://vtiles.openhistoricalmap.org/maps/ohm_admin.json';
+const THIS_YEAR = new Date().getFullYear();
 const CONTOURS_JS = 'https://unpkg.com/maplibre-contour@0.2.0/dist/index.min.js';   // contour lines made in the browser from the DEM
 const VIEWS = [
   { id: 'roads', label: 'Roads and highway numbers' },
@@ -28,6 +32,7 @@ const VIEWS = [
   { id: 'nature', label: 'Parks, reserves and forests' },
   { id: 'terrain', label: 'Terrain and contour lines' },
   { id: '3d', label: '3D: tilt and turn the map' },
+  { id: 'history', label: 'Borders in the past (OpenHistoricalMap)' },
 ];
 const LEVELS = ['village', 'taluk', 'district', 'state', 'country'];          // most detailed first
 const ROWS = [...LEVELS, 'ac', 'pc', 'pin', 'postal', 'police', 'ward', 'sea'];
@@ -57,11 +62,12 @@ let CFG, BUILD, LAYERS = [], PLACES = [], map, geo, V = '', SV = '';   // data v
 const BY = {}, PM = {}, HEAD = {};
 let base = store.get('base', 'streets');
 let visible = new Set();
-let views = new Set(store.get('views', []).filter(v => VIEWS.some(x => x.id === v)));
+let views = new Set(store.get('views', []).filter(v => v !== 'history' && VIEWS.some(x => x.id === v)));
 let nav = null;                // compass, shown in 3D
 let selected = null;           // {id, fid}
 let here = null;               // {ll, hits, title}
 let measuring = false, mPts = [];
+let year = Math.max(1, Math.min(THIS_YEAR, Math.round(+store.get('year', 1950)) || 1950));   // borders in the past: the year shown
 let sheetSeq = 0;              // newest sheet request wins; older async results are dropped
 let tapTimer = null;           // a single tap waits briefly so a double-tap can zoom instead
 
@@ -96,10 +102,13 @@ async function init() {
     proto.add(p); PM[key] = p;
   }
 
+  const hy = Math.round(+hashParams().y);   // a link to the borders of a past year
+  if (hy >= 1 && hy <= THIS_YEAR) { year = hy; views.add('history'); }
   if (!webglOK()) {   // no map, but search, "what's here" and exports still work
     notice('This browser has WebGL turned off, so the map can’t be drawn. Search and “What’s at my location” still work.');
     $('#layersBtn').hidden = true; $('#measureBtn').hidden = true;
     bindUI();
+    if (views.has('history')) yearBar(true);
     openFromHash(hashParams());
     return;
   }
@@ -127,6 +136,7 @@ async function init() {
   map.on('style.load', () => { drawMeasure(); if (selected) paintSel(selected, true); apply3D(); });
   cleanAreas().catch(() => {});
   bindUI();
+  if (views.has('history')) yearBar(true);
 
   const q = hashParams();
   map.once('load', () => openFromHash(q));
@@ -180,7 +190,7 @@ async function buildStyle(waitForContours = true) {
 
   const sel = ['boolean', ['feature-state', 'sel'], false];
   const halo = sat ? 'rgba(0,0,0,.8)' : 'rgba(255,255,255,.95)';
-  const vis = L => ({ visibility: visible.has(L.id) ? 'visible' : 'none' });
+  const vis = L => ({ visibility: visible.has(L.id) && !views.has('history') ? 'visible' : 'none' });   // the past replaces today's borders
   const each = (list, fn) => list.forEach(L => L.keys.forEach(k => fn(L, k)));
   const add = (k, layer) => s.layers.push({ ...layer, metadata: { 'bm:key': k } });   // setVisible finds a layer's parts by this key
   each([...LAYERS, ...PLACES], (L, k) => { s.sources['s_' + k] = { type: 'vector', url: 'pmtiles://' + PM[k].source.getKey() }; });
@@ -202,7 +212,7 @@ async function buildStyle(waitForContours = true) {
         ...(L.dash ? { 'line-dasharray': L.dash } : {}) } });
   });
   each(areas, (L, k) => {
-    add(k, { id: 'h_' + k, type: 'line', source: 's_' + k, 'source-layer': L.id, layout: { ...vis(L), 'line-join': 'round' },
+    add(k, { id: 'h_' + k, type: 'line', source: 's_' + k, 'source-layer': L.id, layout: { visibility: visible.has(L.id) ? 'visible' : 'none', 'line-join': 'round' },   // the outline of a picked border, also in the past
       paint: { 'line-color': '#2563eb', 'line-width': ['case', sel, 4, 0], 'line-opacity': ['case', sel, 1, 0] } });
   });
   each(dots, (L, k) => {   // point overlays (postal codes): a dot and the code, from their own zoom
@@ -227,6 +237,7 @@ async function buildStyle(waitForContours = true) {
         paint: { 'text-color': sat ? '#e0f2fe' : '#075985', 'text-halo-color': halo, 'text-halo-width': 1.4 } });
     }
   });
+  if (views.has('history')) { s.sources.ohm = OHM; s.layers.push(...historyLayers(sat)); }
   s.layers.push(...vl.labels);   // stations, airports, road numbers: above the border labels, so they win label collisions
   s.sources.measure = { type: 'geojson', data: { type: 'FeatureCollection', features: [] } };
   s.layers.push({ id: 'm_fill', type: 'fill', source: 'measure', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#f59e0b', 'fill-opacity': 0.18 } });
@@ -457,9 +468,16 @@ function apply3D() {
 async function setView(id, on) {
   on ? views.add(id) : views.delete(id);
   if (id === '3d' && on) views.add('terrain');    // tilting is most useful with the hills shaded
-  store.set('views', [...views]);
+  store.set('views', [...views].filter(v => v !== 'history'));   // the past is not kept for the next visit: a link (y=) is
+  if (id === 'history') {   // the year bar and the sheet follow, map or not
+    if (on && measuring) setMeasure(false);
+    yearBar(on);
+    if (!on) { const b = $('#histBox'); if (b) b.innerHTML = ''; } else if ($('#histBox')) refreshHist();
+  }
   if (!map) return;
-  if (id === 'terrain' || id === '3d') {
+  if (id === 'history') {
+    await restyle();   // a different set of borders
+  } else if (id === 'terrain' || id === '3d') {
     await restyle();
     if (on && map.getZoom() < 9) toast(id === '3d' ? 'Zoom in on hills to see them in 3D' : 'Zoom in to see contour lines and heights');
   } else {
@@ -822,6 +840,7 @@ async function showHere(ll, opts = {}) {
   select(pick ? hits[pick].key : null, pick ? hits[pick].id : 0);
   if (!opts.keepView && map && map.getZoom() < 4) map.easeTo({ center: ll, zoom: 6 });
   renderHere();
+  if (views.has('history')) refreshHist();
   setHash({ at: `${ll.lat.toFixed(5)},${ll.lng.toFixed(5)}`, sel: null, n: null, poi: opts.poi ? `${opts.poi.layer}:${opts.poi.fid}` : null });
   if (!early) envP.then(v => {   // arrived late: added below the rows, so nothing the user may be tapping moves
     if (my !== sheetSeq || !v) return;
@@ -879,6 +898,7 @@ function renderHere() {
   openSheet(`
     <h2 class="sh-title">${esc(here.title)}</h2>
     <div class="sh-sub">${esc(sub)}</div>
+    <div id="histBox">${histHTML()}</div>
     ${here.warnTop ? warnHTML() : ''}
     <div class="rows">${here.poi ? poiHTML(here.poi) : ''}${shownRows(here).map(id => rowHTML(id, hits[id])).join('')}<div id="elevRow">${elevHTML()}</div><div id="parkRow">${parkHTML()}</div></div>
     <div id="warnBox">${here.warnTop ? '' : warnHTML()}</div>
@@ -1255,7 +1275,7 @@ function setMeasure(on) {
   measuring = on;
   $('#measureBtn').classList.toggle('on', on);
   $('#measureBar').hidden = !on;
-  if (on) { closeSheet(); closePanel(); toast('Tap the map to measure, or open a GPX or KML route'); }
+  if (on) { closeSheet(); closePanel(); if (views.has('history')) setView('history', false); toast('Tap the map to measure, or open a GPX or KML route'); }
   else { mPts = []; mRoute = false; mName = null; drawMeasure(); }
   if (map) map.getCanvas().style.cursor = on ? 'crosshair' : '';
 }
@@ -1725,6 +1745,93 @@ async function areaAction(el) {
     if (del) { await caches.delete('bm-area-' + del.id); store.set('areas', list.filter(a => a !== del)); renderAreas(); }
   } finally { areaBusy = false; }
 }
+
+/* ------------------------------------------------------------------ borders in the past (OpenHistoricalMap) */
+// OpenHistoricalMap gives each border a start and end as decimal years (start_decdate, end_decdate; missing = open).
+// "Borders in 1956" shows those that existed on 31 December 1956.
+function yearFilter(y) {
+  const at = y + 0.999;
+  return ['all', ['<=', ['to-number', ['coalesce', ['get', 'start_decdate'], -1e6]], at], ['>', ['to-number', ['coalesce', ['get', 'end_decdate'], 1e6]], at]];
+}
+const HIST_LEVEL = ['to-number', ['coalesce', ['get', 'admin_level'], 99]];
+const HIST_NAMES = [[0, 0, 2], [4, 3, 4], [7, 5, 8]];   // label layers: [from zoom, admin levels from, to]
+function histFilter(id) {
+  if (id === 'v_hist_line') return ['all', yearFilter(year), ['<=', HIST_LEVEL, 8]];
+  const [, a, b] = HIST_NAMES[+id.slice(-1)];
+  return ['all', yearFilter(year), ['>=', HIST_LEVEL, a], ['<=', HIST_LEVEL, b]];
+}
+function historyLayers(sat) {
+  const meta = { 'bm:view': 'history' }, lvl = HIST_LEVEL;
+  return [
+    { id: 'v_hist_line', type: 'line', source: 'ohm', 'source-layer': 'land_ohm_lines', metadata: meta, filter: histFilter('v_hist_line'),
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': sat ? '#e9d5ff' : '#7c3aed', 'line-opacity': 0.9,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 3, ['case', ['<=', lvl, 2], 1.6, ['<=', lvl, 4], 1, 0.5], 10, ['case', ['<=', lvl, 2], 3.2, ['<=', lvl, 4], 2.2, 1.2]] } },
+    ...HIST_NAMES.map(([z], i) => ({ id: 'v_hist_name' + i, type: 'symbol', source: 'ohm', 'source-layer': 'land_ohm_centroids', minzoom: z, metadata: meta,
+      filter: histFilter('v_hist_name' + i),
+      layout: { 'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']], 'text-font': FONT, 'text-size': [14, 12.5, 11][i], 'text-max-width': 8, 'text-padding': 4 },
+      paint: { 'text-color': sat ? '#f5f3ff' : '#5b21b6', 'text-halo-color': sat ? 'rgba(0,0,0,.8)' : 'rgba(255,255,255,.95)', 'text-halo-width': 1.6 } })),
+  ];
+}
+function yearBar(on) {
+  $('#yearBar').hidden = !on;
+  if (on) { syncYear(); setHash({ y: year }); } else setHash({ y: null });
+}
+function syncYear() { $('#yearIn').max = $('#yearRange').max = THIS_YEAR; $('#yearIn').value = year; $('#yearRange').value = year; }
+let yearTimer = null;
+function setYear(y) {
+  y = Math.round(+y);
+  if (!Number.isFinite(y) || y < 1) return syncYear();
+  year = Math.min(THIS_YEAR, y);
+  syncYear();
+  if (map) for (const l of map.getStyle()?.layers || []) if (l.metadata?.['bm:view'] === 'history') map.setFilter(l.id, histFilter(l.id));
+  if ($('#histBox')) refreshHist(250);   // the sheet follows (after a pause, while the slider moves)
+  clearTimeout(yearTimer);   // the link and the stored year once the slider rests: Safari allows only so many history updates
+  yearTimer = setTimeout(() => { store.set('year', year); if (views.has('history')) setHash({ y: year }); }, 400);
+}
+let ohmAdmin = null;   // Promise<tile URL template> of OpenHistoricalMap's boundary areas
+async function histAt(ll, y) {   // the areas containing the spot on 31 December of year y, biggest first
+  ohmAdmin ||= getJSON(OHM_ADMIN).then(j => j.tiles[0]).catch(e => { ohmAdmin = null; throw e; });
+  const t = MVT.tileAt(ll.lng, ll.lat, 10), r = await fetch((await ohmAdmin).replace('{z}', 10).replace('{x}', t.x).replace('{y}', t.y));
+  if (r.status === 404 || r.status === 204) return [];
+  if (!r.ok) throw new Error(r.status);
+  let b = new Uint8Array(await r.arrayBuffer());
+  if (b[0] === 0x1f && b[1] === 0x8b) b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const at = y + 0.999, seen = new Set();
+  return MVT.hitsIn(MVT.decode(b, 'boundaries', 3), t).map(h => h.props)
+    .filter(p => p.name && (p.start_decdate ?? -1e6) <= at && at < (p.end_decdate ?? 1e6))
+    .sort((a, c) => (a.admin_level ?? 99) - (c.admin_level ?? 99))
+    .filter(p => { const k = `${p.admin_level}|${p.name}`; if (seen.has(k)) return false; seen.add(k); return true; });
+}
+const LEVEL_WORDS = { 1: 'Empire or union', 2: 'Country', 3: 'Region', 4: 'State or province', 5: 'Division', 6: 'District', 7: 'Subdistrict', 8: 'Town or local area' };
+function histHTML() {
+  if (!views.has('history') || !here) return '';
+  const h = here.hist, head = `<h3 class="sh-h">In ${year} <span>on 31 December · OpenHistoricalMap</span></h3>`;
+  if (h === undefined) return `${head}<div class="loading">Looking up the borders of ${year}…</div>`;
+  if (h === null) return `${head}<div class="note">OpenHistoricalMap couldn’t be reached. Try again later.</div>`;
+  if (!h.length) return `${head}<div class="note">OpenHistoricalMap has no borders mapped here for ${year} yet.</div>`;
+  const yr = d => (d == null ? '' : String(Math.floor(d)));
+  return `${head}<div class="rows">${h.map(p => plainRow('#7c3aed', LEVEL_WORDS[p.admin_level] || 'Area',
+    p.name_en && p.name_en !== p.name ? `${p.name} (${p.name_en})` : p.name,
+    p.start_decdate != null || p.end_decdate != null ? `${yr(p.start_decdate) || 'before'} to ${yr(p.end_decdate) || 'now'}` : '')).join('')}</div>
+    <div class="note">Borders of the past as mapped by OpenHistoricalMap volunteers: often incomplete. Today’s answer is below.</div>`;
+}
+let histSeq = 0, histTimer = null;
+function refreshHist(delay = 0) {
+  if (!here) return;
+  const my = ++histSeq, ll = here.ll, y = year;
+  here.hist = undefined;
+  const box = $('#histBox');
+  if (box) box.innerHTML = histHTML();
+  clearTimeout(histTimer);
+  histTimer = setTimeout(() => histAt(ll, y).catch(e => { console.warn('history', e); return null; }).then(h => {
+    if (my !== histSeq || here?.ll !== ll) return;
+    here.hist = h;
+    const b = $('#histBox');
+    if (b) b.innerHTML = histHTML();
+  }), delay);
+}
+
 /* ------------------------------------------------------------------ panels */
 function openPanel(html) { $('#results').hidden = true; $('#panelBody').innerHTML = html; $('#panel').hidden = false; }   // results sit above panels
 function closePanel() { $('#panel').hidden = true; }
@@ -1734,7 +1841,9 @@ function closeSheet() { setRouteAt(null); $('#sheet').hidden = true; }
 function setVisible(id, on) {
   on ? visible.add(id) : visible.delete(id);
   store.set('visible', [...visible]);
-  if (map) for (const l of map.getStyle()?.layers || []) if (BY[id].keys.includes(l.metadata?.['bm:key'])) map.setLayoutProperty(l.id, 'visibility', on ? 'visible' : 'none');
+  if (map) for (const l of map.getStyle()?.layers || []) {   // in the past, only the outline of a picked border shows
+    if (BY[id].keys.includes(l.metadata?.['bm:key'])) map.setLayoutProperty(l.id, 'visibility', on && (l.id.startsWith('h_') || !views.has('history')) ? 'visible' : 'none');
+  }
   hint();
 }
 function layersPanel() {
@@ -1756,7 +1865,7 @@ function aboutPanel() {
   openPanel(`<h2>Boundary Maps</h2>
     <p>Borders that change as you zoom: country, state, district, taluk and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits, Bengaluru wards and sea borders. Tap anywhere, on land or at sea, to see every jurisdiction for that spot and its height above sea level.</p>
     <p>Map views (Layers button) show every road with highway numbers, railways and stations worldwide, airports worldwide, rivers and lakes, and terrain with contour lines and 3D. Tap a station or airport for its details. Outside India, the sheet shows the nearest postal code.</p>
-    <p>Anywhere in the world, the sheet warns about roads and bridges under construction, fords and closed roads nearby, says when a spot is inside a national park or other protected area, and gives the spot's Plus Code, UTM and MGRS grid references (and DIGIPIN in India). Search accepts any of these, or coordinates, and copes with other spellings and old names (Tumkur, Bangalore, Belgaum). <b>Trek planner</b>: with the measure tool, tap out a route or open a GPX, KML or GeoJSON file, then Profile shows its climb, an elevation profile, walking time, the villages, taluks and districts it passes through, protected areas and road warnings along it, and saves it as GPX or KML. <b>Offline</b> (Layers): save the area on screen to use its borders, roads, heights and search without a connection. <b>SOS</b> finds you by GPS and shows the local emergency numbers, with a message about where you are to send by SMS or WhatsApp.</p>
+    <p>Anywhere in the world, the sheet warns about roads and bridges under construction, fords and closed roads nearby, says when a spot is inside a national park or other protected area, and gives the spot's Plus Code, UTM and MGRS grid references (and DIGIPIN in India). Search accepts any of these, or coordinates, and copes with other spellings and old names (Tumkur, Bangalore, Belgaum). <b>Trek planner</b>: with the measure tool, tap out a route or open a GPX, KML or GeoJSON file, then Profile shows its climb, an elevation profile, walking time, the villages, taluks and districts it passes through, protected areas and road warnings along it, and saves it as GPX or KML. <b>Borders in the past</b> (Layers): pick a year to see the borders of the time from OpenHistoricalMap, and tap to see what a spot belonged to then. <b>Offline</b> (Layers): save the area on screen to use its borders, roads, heights and search without a connection. <b>SOS</b> finds you by GPS and shows the local emergency numbers, with a message about where you are to send by SMS or WhatsApp.</p>
     <p>Roads, railways and places come from OpenStreetMap, which volunteers keep up to date. If a road is missing, use “Add a missing road or place” in the sheet: it leaves a note on OpenStreetMap at that spot for volunteer mappers. Once someone maps it, it appears here after the next map update.</p>
     <p>${[['village', 'villages'], ['taluk', 'taluks / tehsils'], ['district', 'districts'], ['ac', 'assembly constituencies'], ['pin', 'PIN code areas']].filter(([id]) => n(id)).map(([id, t]) => `<b>${n(id)}</b> ${t}`).join(' · ')}</p>
     <h3>Data sources</h3><ul>${src}<li>Base map, roads, railways and water © OpenStreetMap contributors, OpenFreeMap</li>
@@ -1764,6 +1873,7 @@ function aboutPanel() {
       <li>Sea depth: Mapzen terrain tiles on AWS Open Data (ETOPO1, NOAA)</li>
       <li>Road warnings and protected areas: OpenStreetMap contributors, via OpenFreeMap</li>
       <li>Emergency numbers: Google libphonenumber (Apache 2.0)</li>
+      <li>Borders in the past: OpenHistoricalMap contributors (public domain, CC0)</li>
       <li>Location codes: Plus Codes (Open Location Code, Apache 2.0); DIGIPIN, India Post (Apache 2.0)</li></ul>
     <p>India's outline follows the Survey of India. Borders are indicative and must not be used for legal purposes. Data updated ${esc((BUILD.built || '').slice(0, 10) || '—')}.</p>
     <h3>Help improve it</h3>
@@ -1834,7 +1944,10 @@ function openFromHash(q, jump = false) {
   }
 }
 function followHash() {
-  openFromHash(hashParams(), true);
+  const q = hashParams(), y = Math.round(+q.y);
+  if (y >= 1 && y <= THIS_YEAR) { if (!views.has('history')) setView('history', true); if (y !== year) setYear(y); }
+  else if (views.has('history')) setView('history', false);
+  openFromHash(q, true);
 }
 addEventListener('hashchange', followHash);
 
@@ -1893,6 +2006,11 @@ function bindUI() {
     routeCursor(Math.max(0, Math.min(n - 1, (route.at ?? -1) + (e.key === 'ArrowRight' ? step : -step))));
   });
   $('#mDone').onclick = () => setMeasure(false);
+  $('#yearIn').onchange = e => setYear(e.target.value);
+  $('#yearRange').oninput = e => setYear(e.target.value);
+  $('#yearPrev').onclick = () => setYear(year - 1);
+  $('#yearNext').onclick = () => setYear(year + 1);
+  $('#yearDone').onclick = async () => { await setView('history', false); if ($('#panel h2')?.textContent.includes('Layers') && !$('#panel').hidden) layersPanel(); };
   $('#panel').addEventListener('click', e => {
     if (e.target.closest('[data-close]')) return closePanel();
     const area = e.target.closest('[data-area],[data-area-show],[data-area-update],[data-area-del]');

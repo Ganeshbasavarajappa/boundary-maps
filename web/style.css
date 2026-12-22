@@ -131,3 +131,11 @@ body:has(.maplibregl-ctrl-attrib.maplibregl-compact-show) #hint{bottom:calc(62px
 .areas li b{flex:1 1 auto}
 .areas li small{flex:1 1 100%;color:var(--muted);font-size:12px}
 .areas .acts{display:flex;gap:6px}
+#yearBar{position:fixed;z-index:6;left:10px;right:66px;top:calc(70px + env(safe-area-inset-top));max-width:520px;background:var(--bg);box-shadow:var(--shadow);border-radius:16px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+#yearBar .m-row{display:flex;gap:8px;align-items:center}
+#yearBar .y-read{flex:0 0 auto;font-weight:600;display:flex;align-items:center;gap:6px}
+#yearBar input[type=number]{width:5.2em;font:inherit;font-weight:700;color:#5b21b6;border:1px solid var(--line);border-radius:10px;padding:4px 6px;background:var(--bg)}
+#yearBar .sp{flex:1}
+#yearBar input[type=range]{flex:1;accent-color:#7c3aed;min-width:0}
+#yearBar button{border:1px solid var(--line);background:var(--soft);border-radius:14px;padding:6px 12px;min-height:38px;min-width:38px}
+#yearBar .primary{background:var(--accent);color:#fff;border-color:var(--accent)}

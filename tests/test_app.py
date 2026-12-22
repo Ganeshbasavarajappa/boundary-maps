@@ -4,7 +4,7 @@ OpenFreeMap (base style, OpenStreetMap tiles, fonts), Mapterhorn and AWS elevati
 setup (once):
   pip install playwright numpy pillow && python -m playwright install chromium
   npm install --prefix tests maplibre-gl@4.7.1 pmtiles@3.2.1 maplibre-contour@0.2.0
-  python tests/make_osm_sample.py
+  python tests/make_osm_sample.py && python tests/make_ohm_sample.py
   python tests/make_sea_sample.py build/raw && python tests/make_places_sample.py build/raw
   OVERTURE_RELEASE=2026-12-16.0 python pipeline/build.py --villages KARNATAKA,KERALA --police Karnataka   # airports, overview railways: GitHub
   bash pipeline/fetch_fonts.sh
@@ -88,6 +88,19 @@ async def routes(pg):
         z, x, y = map(int, re.search(r"/(\d+)/(\d+)/(\d+)\.png", r.request.url).groups())
         await r.fulfill(body=terrarium(z, x, y, 256, lambda la, lo: la * 0 - 2500, "PNG"), content_type="image/png", headers={"Access-Control-Allow-Origin": "*"})
 
+    async def ohm(r):   # OpenHistoricalMap: TileJSON and tiles from tests/make_ohm_sample.py
+        u = r.request.url.split("?")[0]
+        m = re.search(r"/maps/(ohm|ohm_admin)\.json$", u)
+        if m:
+            return await r.fulfill(json={"tilejson": "3.0.0", "tiles": [f"https://vtiles.openhistoricalmap.org/maps/{m[1]}/{{z}}/{{x}}/{{y}}.pbf"],
+                                         "minzoom": 0, "maxzoom": 10, "attribution": "OpenHistoricalMap"}, headers={"Access-Control-Allow-Origin": "*"})
+        m = re.search(r"/maps/(ohm|ohm_admin)/(\d+)/(\d+)/(\d+)\.pbf$", u)
+        if m:
+            f = T / "fixtures/ohm_tiles" / m[1] / m[2] / m[3] / f"{m[4]}.pbf"
+            return await r.fulfill(body=f.read_bytes() if f.exists() else b"", content_type="application/x-protobuf", headers={"Access-Control-Allow-Origin": "*"})
+        await r.abort()
+
+    await pg.route("https://vtiles.openhistoricalmap.org/**", ohm)
     await pg.route("https://unpkg.com/**", unpkg)
     await pg.route("https://tiles.openfreemap.org/**", ofm)
     await pg.route("https://tiles.maps.eox.at/**", lambda r: r.fulfill(body=EMPTY_PNG, content_type="image/png"))
@@ -398,6 +411,39 @@ async def main():
             await routes(pg)
             t = await sheet_at(pg, "13.37000,77.68000")
             check("1,500 m above sea level" in t, "height stays exact when canvas reads are noisy")
+            # borders in the past (OpenHistoricalMap): a year from a link, the sheet's "In <year>", a new year, Done
+            await pg.goto(f"http://localhost:{PORT}/?r=hist#map=5.5/14/76.5&y=1960&at=12.97000,77.59000")
+            await pg.wait_for_selector("#histBox .rows", timeout=30000)
+            t = await pg.inner_text("#histBox")
+            check("In 1960" in t and "Mysore State" in t and "India" in t and "Bangalore" in t and "Karnataka" not in t and "Raj" not in t,
+                  f"borders in 1960 at Bengaluru: {t[:140]!r}")
+            check(await pg.is_visible("#yearBar") and await pg.input_value("#yearIn") == "1960", "a link with y= opens the year bar at that year")
+            await pg.wait_for_timeout(1500)
+            await pg.screenshot(path=OUT / "history.png")
+            check(pixels(OUT / "history.png", (124, 58, 237), 60) > 100, "the map draws the borders of that year")
+            await pg.fill("#yearIn", "1980"); await pg.press("#yearIn", "Enter")
+            await pg.wait_for_function("document.querySelector('#histBox')?.textContent.includes('Karnataka')", timeout=20000)
+            t = await pg.inner_text("#histBox")
+            check("In 1980" in t and "Karnataka" in t and "Mysore State" not in t and "y=1980" in await pg.evaluate("location.hash"),
+                  f"another year updates the sheet and the link: {t[:100]!r}")
+            await pg.click("#yearPrev")
+            await pg.wait_for_timeout(800)
+            check(await pg.input_value("#yearIn") == "1979", "the minus button goes a year back")
+            await pg.fill("#q", "kolar")
+            await pg.wait_for_timeout(1500)
+            await pg.click('#results li[data-i="0"]')
+            await pg.wait_for_timeout(3500)
+            await pg.screenshot(path=OUT / "history_sel.png")
+            check(pixels(OUT / "history_sel.png", (37, 99, 235), 50) > 60 and await pg.is_visible("#yearBar"),
+                  "in the past, a picked border is still outlined (and the year stays)")
+            await pg.evaluate("location.hash = '#map=8/12.97/77.59&y=1955&at=12.97000,77.59000'")
+            await pg.wait_for_function("document.querySelector('#yearIn')?.value === '1955' && document.querySelector('#histBox')?.textContent.includes('In 1955')", timeout=20000)
+            check(True, "a link with another year, opened in the same tab, switches to it")
+            await pg.click("#yearDone")
+            await pg.wait_for_timeout(1500)
+            check(await pg.is_hidden("#yearBar") and (await pg.inner_text("#histBox")).strip() == "" and "y=" not in await pg.evaluate("location.hash"),
+                  "Done ends borders in the past")
+            await pg.click("#sheetClose")
             # offline areas: save the area on screen, then use it with no connection (service worker on: ?sw)
             ctx = await b.new_context(viewport={"width": 400, "height": 860})
             await routes(ctx)   # on the context, so the service worker's own requests get the stand-in data too
@@ -459,6 +505,10 @@ async def main():
             await pg.click("#helpBtn")
             await pg.wait_for_selector("#sosLoc .msg", timeout=20000)
             check("Call 112" in await pg.inner_text("#sheetBody"), "without WebGL: SOS still works")
+            await pg.goto(f"http://localhost:{PORT}/?r=hist2#map=9/12.97/77.59&y=1990&at=12.97000,77.59000")
+            await pg.wait_for_selector("#histBox .rows", timeout=30000)
+            t = await pg.inner_text("#histBox")
+            check("In 1990" in t and "Karnataka" in t and "Bangalore Urban" in t and await pg.is_visible("#yearBar"), f"without WebGL: borders in the past in the sheet: {t[:90]!r}")
             await b.close()
     finally:
         srv.kill()
