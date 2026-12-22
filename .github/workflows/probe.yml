@@ -1,0 +1,17 @@
+name: probe
+on: {push: {branches: [probe]}}
+permissions: {contents: write}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - run: |
+          pip install -q duckdb pandas requests
+          mkdir out; timeout 2400 python probe.py > out/probe.txt 2>&1 || true
+      - env: {TOKEN: "${{ github.token }}"}
+        run: |
+          cd out && git init -q -b probe-out && git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "Probe results"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" probe-out
