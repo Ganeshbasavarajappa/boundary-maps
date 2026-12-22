@@ -131,7 +131,7 @@ def fetch(name: str, url: str | None = None) -> Path:
     log("download", url)
     tmp = dest.with_suffix(dest.suffix + ".part")
     # --compressed: the Marine Regions WFS sends gzip if asked; --speed-*: give up on a stalled server instead of hanging the job
-    subprocess.run(["curl", "-fsSL", "--compressed", "--retry", "4", "--retry-delay", "5", "--speed-limit", "1000", "--speed-time", "300",
+    subprocess.run(["curl", "-fsSL", "--compressed", "--retry", "6", "--retry-all-errors", "--retry-delay", "10", "--speed-limit", "1000", "--speed-time", "300",
                     "-o", str(tmp), url], check=True)
     if dest.suffix in (".geojson", ".json"):   # Marine Regions' GeoServer reports errors as XML with HTTP 200
         head = tmp.read_bytes()[:400].lstrip()
@@ -260,12 +260,7 @@ def build_district(args):
     d = clean(gpd.read_parquet(fetch("LGD_Districts.parquet"), columns=["dtname", "stname", "dist_lgd", "geometry"]))
     ind = gpd.GeoDataFrame({"name": d.dtname.map(tidy), "state": d.stname.map(tidy), "code": d.dist_lgd.fillna(0).astype(int),
                             "_minzoom": LAYERS["district"]["tiles"][0], "_rank": 0, "_part": "in"}, geometry=d.geometry, crs=4326)
-    try:
-        world = world_districts(args)
-    except Exception as e:   # India's districts are essential, the world's are not
-        warn(f"world districts: {type(e).__name__}: {e}")
-        ind["local"] = local_names(ind, "district")
-        return ind
+    world = world_districts(args)   # if this fails the build stops and the live site stays as it is, rather than losing 48,000 districts
     ind["local"] = local_names(ind, "district")
     return pd.concat([ind, world], ignore_index=True)
 
