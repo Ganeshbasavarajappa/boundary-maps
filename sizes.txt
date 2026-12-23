@@ -1,0 +1,38 @@
+810M	web/tiles
+355M	web/search
+140M	web/shapes
+total 828964
+-rw-r--r-- 1 runner runner 13591630 Dec 23 14:12 ac.pmtiles
+-rw-r--r-- 1 runner runner  6249622 Dec 23 14:50 airport.pmtiles
+-rw-r--r-- 1 runner runner  7401756 Dec 23 13:55 country.pmtiles
+-rw-r--r-- 1 runner runner  7627655 Dec 23 13:57 district--in.pmtiles
+-rw-r--r-- 1 runner runner 49723459 Dec 23 13:57 district--world.pmtiles
+-rw-r--r-- 1 runner runner 67778602 Dec 23 14:21 hood.pmtiles
+-rw-r--r-- 1 runner runner  9160686 Dec 23 14:10 panchayat--bihar-jharkhand.pmtiles
+-rw-r--r-- 1 runner runner  7354252 Dec 23 14:10 panchayat--east-northeast.pmtiles
+-rw-r--r-- 1 runner runner  5680399 Dec 23 14:10 panchayat--karnataka-kerala.pmtiles
+-rw-r--r-- 1 runner runner 13399601 Dec 23 14:10 panchayat--madhya-pradesh.pmtiles
+-rw-r--r-- 1 runner runner 17322601 Dec 23 14:10 panchayat--northwest.pmtiles
+-rw-r--r-- 1 runner runner 12258611 Dec 23 14:11 panchayat--odisha-chhattisgarh.pmtiles
+-rw-r--r-- 1 runner runner 15838715 Dec 23 14:11 panchayat--south-east.pmtiles
+-rw-r--r-- 1 runner runner 27400608 Dec 23 14:11 panchayat--up.pmtiles
+-rw-r--r-- 1 runner runner 23506914 Dec 23 14:12 panchayat--west.pmtiles
+-rw-r--r-- 1 runner runner  3716703 Dec 23 14:13 pc.pmtiles
+-rw-r--r-- 1 runner runner 16353100 Dec 23 14:13 pin.pmtiles
+-rw-r--r-- 1 runner runner 21657209 Dec 23 14:17 police.pmtiles
+-rw-r--r-- 1 runner runner 29420006 Dec 23 14:48 postal.pmtiles
+-rw-r--r-- 1 runner runner 28849604 Dec 23 14:50 rail.pmtiles
+-rw-r--r-- 1 runner runner 32480498 Dec 23 14:47 sea.pmtiles
+-rw-r--r-- 1 runner runner 25670874 Dec 23 13:56 state.pmtiles
+-rw-r--r-- 1 runner runner 31303096 Dec 23 13:58 taluk.pmtiles
+-rw-r--r-- 1 runner runner 31608476 Dec 23 14:05 village--bihar-jharkhand.pmtiles
+-rw-r--r-- 1 runner runner 35967129 Dec 23 14:06 village--east-northeast.pmtiles
+-rw-r--r-- 1 runner runner 19464626 Dec 23 14:06 village--karnataka-kerala.pmtiles
+-rw-r--r-- 1 runner runner 32728750 Dec 23 14:06 village--madhya-pradesh.pmtiles
+-rw-r--r-- 1 runner runner 47242617 Dec 23 14:07 village--northwest.pmtiles
+-rw-r--r-- 1 runner runner 37634523 Dec 23 14:07 village--odisha-chhattisgarh.pmtiles
+-rw-r--r-- 1 runner runner 31850666 Dec 23 14:08 village--south-east.pmtiles
+-rw-r--r-- 1 runner runner 56535933 Dec 23 14:08 village--up.pmtiles
+-rw-r--r-- 1 runner runner 45765998 Dec 23 14:09 village--west.pmtiles
+-rw-r--r-- 1 runner runner  1997438 Dec 23 14:18 ward.pmtiles
+-rw-r--r-- 1 runner runner 34243637 Dec 23 14:17 zip.pmtiles

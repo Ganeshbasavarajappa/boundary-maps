@@ -1,0 +1,69 @@
+{
+ "built": "2026-12-23T14:51:03+00:00",
+ "layers": [
+  "ac",
+  "airport",
+  "country",
+  "district",
+  "hood",
+  "panchayat",
+  "pc",
+  "pin",
+  "police",
+  "postal",
+  "rail",
+  "sea",
+  "state",
+  "taluk",
+  "village",
+  "ward",
+  "zip"
+ ],
+ "parts": {
+  "district": [
+   "in",
+   "world"
+  ],
+  "panchayat": [
+   "bihar-jharkhand",
+   "east-northeast",
+   "karnataka-kerala",
+   "madhya-pradesh",
+   "northwest",
+   "odisha-chhattisgarh",
+   "south-east",
+   "up",
+   "west"
+  ],
+  "village": [
+   "bihar-jharkhand",
+   "east-northeast",
+   "karnataka-kerala",
+   "madhya-pradesh",
+   "northwest",
+   "odisha-chhattisgarh",
+   "south-east",
+   "up",
+   "west"
+  ]
+ },
+ "counts": {
+  "country": 248,
+  "state": 4593,
+  "district": 49021,
+  "taluk": 6465,
+  "village": 608794,
+  "panchayat": 228939,
+  "ac": 4094,
+  "pc": 543,
+  "pin": 19312,
+  "zip": 32989,
+  "police": 5613,
+  "ward": 2026,
+  "hood": 373388,
+  "sea": 872,
+  "postal": 1680312,
+  "rail": 135654,
+  "airport": 6154
+ }
+}
