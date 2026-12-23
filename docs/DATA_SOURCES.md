@@ -47,3 +47,8 @@ Release URL pattern: `https://github.com/ramSeraph/indian_admin_boundaries/relea
 
 ## Not allowed (and why the map views use OpenStreetMap)
 Google Maps / Google Earth content of any kind, data scraped from map apps, and datasets without a clear licence. Bhoomi / Dishaank land-parcel data is not open: link out, don't copy.
+
+## Directions (asked for when used, nothing stored)
+| What | Source | Terms |
+|---|---|---|
+| Routes by car, cycle and on foot | **OSRM** server run by FOSSGIS e.V., `https://routing.openstreetmap.de/routed-{car,bike,foot}/route/v1/driving/…`, on OpenStreetMap roads | ODbL, © OpenStreetMap contributors. The server's [rules](https://routing.openstreetmap.de/about.html): at most one request a second, no heavy use, credit with a "fix the map" link. `findRoute()` in `web/app.js` keeps to them for each visitor (one request per finished pair of places, 1.1 s apart, answers kept). **With many users, move to an own OSRM / Valhalla server or a paid plan**: change `ROUTER` |

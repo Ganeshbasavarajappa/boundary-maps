@@ -80,6 +80,8 @@ def main(folder: str = "web/search"):
         if any(r.get("a") for r in rows):
             rows[:] = [r for r in rows if not r.get("a")]
             changed.add(key)
+        for r in rows:
+            r.pop("o", None)
 
     # 1. renamed places
     new = {fold(v) for v in ALIASES.values()}
@@ -87,16 +89,18 @@ def main(folder: str = "web/search"):
     for old, cur in ALIASES.items():
         by_old[fold(cur)].append(old)
     added = defaultdict(list)
-    for rows in shards.values():
+    for key, rows in shards.items():
         for r in rows:
             if r["l"] not in ALIAS_LAYERS or r.get("d"):
                 continue
             f = fold(r["n"])
             for cur in new:
                 if f.startswith(cur) and (len(f) == len(cur) or not f[len(cur)].isalnum()):
-                    for old in by_old[cur]:
-                        n = old + r["n"][len(cur):]
-                        added[shard_key(n)].append({**r, "n": n, "d": r["n"], "a": 1})
+                    olds = [old + r["n"][len(cur):] for old in by_old[cur]]
+                    for n in olds:
+                        added[shard_key(n)].append({**r, "n": n, "d": r["n"], "a": 1, "o": olds})
+                    r["o"] = r.get("o", []) + olds   # directions find "Mysore (M Corp.)" for Mysuru by this
+                    changed.add(key)
     for key, rows in added.items():
         shards.setdefault(key, []).extend(rows)
         changed.add(key)

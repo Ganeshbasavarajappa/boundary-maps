@@ -57,7 +57,45 @@ def hill(lat, lng):
     return 900 + 600 * np.exp(-((lat - 13.37) ** 2 + (lng - 77.68) ** 2) / (2 * 0.04 ** 2))
 
 
+def polyline(pts):   # Google's encoded polyline format, as OSRM sends it
+    out, prev = "", (0, 0)
+    for lng, lat in pts:
+        cur = (round(lat * 1e5), round(lng * 1e5))
+        for a, b in zip(cur, prev):
+            v = (a - b) << 1
+            v = ~v if a < b else v
+            while v >= 32:
+                out += chr((32 | (v & 31)) + 63); v >>= 5
+            out += chr(v + 63)
+        prev = cur
+    return out
+
+
+ROUTE_CALLS = []
+
+
+async def osrm(r):   # the route service: two routes between the ends asked for, bent north and south
+    u = r.request.url
+    ROUTE_CALLS.append((time.time(), u))
+    m = re.search(r"/routed-(car|bike|foot)/route/v1/driving/([-\d.]+),([-\d.]+);([-\d.]+),([-\d.]+)\?", u)
+    a, b = (float(m[2]), float(m[3])), (float(m[4]), float(m[5]))
+    cors = {"Access-Control-Allow-Origin": "*"}
+    if a[1] < 5:   # south of 5° N: no road
+        return await r.fulfill(json={"code": "NoRoute", "message": "Impossible route between points"}, status=400, headers=cors)
+    def route(bend, km, sec, via):
+        mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + bend)
+        man = lambda t, mod, at, **k: {"type": t, "modifier": mod, "location": list(at), "bearing_after": 225, **k}
+        steps = [{"name": "", "distance": 100, "maneuver": man("depart", None, a)}, {"name": "Tekal Road", "ref": "SH99", "distance": 5000, "maneuver": man("turn", "right", a)},
+                 {"name": "Tekal Road", "ref": "SH99", "distance": 900, "maneuver": man("new name", "straight", mid)},
+                 {"name": "", "ref": "SH95", "distance": 50, "maneuver": man("roundabout", "left", mid, exit=2)}, {"name": "", "ref": "SH95", "distance": 9000, "maneuver": man("exit roundabout", "left", mid)},
+                 {"name": "", "distance": 0, "maneuver": man("arrive", "left", b)}]
+        return {"distance": km * 1000, "duration": sec, "geometry": polyline([a, mid, b]), "legs": [{"summary": via, "steps": steps}]}
+    await r.fulfill(json={"code": "Ok", "waypoints": [{"distance": 4}, {"distance": 700}],
+                          "routes": [route(0.03, 36.5, 2128, "SH99, SH95"), route(-0.05, 41.2, 2700, "NH75")]}, headers=cors)
+
+
 async def routes(pg):
+    await pg.route("https://routing.openstreetmap.de/**", osrm)
     async def unpkg(r):
         u = r.request.url.split("?")[0]
         for k, v in SCRIPTS.items():
@@ -298,6 +336,106 @@ async def main():
             t = await sheet_at(pg, "40.75000,-73.99000")
             check("New York" in t and "District / county" in t and re.search(r"ZIP code area \| 100\d\d", t) is not None and "Nearest postal code" not in t, f"Manhattan: county and ZIP area: {t[:300]!r}")
             check(await pg.locator('[data-dl^="district:"]').count() == 0, "no KML button for districts without export files")
+            # directions: From and To, travel modes, alternatives, steps, dragging, link
+            await pg.goto(f"http://localhost:{PORT}/?r=dir#map=9/13.0/77.9"); await pg.wait_for_timeout(3000)
+            chip = await pg.inner_text("#hint")
+            check("Kolar" in chip and "›" in chip, f"a chip names the place in the middle of the map: {chip!r}")
+            await pg.click("#dirBtn")
+            check(await pg.is_visible("#dirBar") and await pg.is_hidden("#top") and await pg.get_attribute("#dirBtn", "aria-current") == "page", "the Directions tab opens From and To")
+            check("My location" in await pg.inner_text("#dList") and "Choose on the map" in await pg.inner_text("#dList"), "an empty box offers my location and the map")
+            await pg.fill("#dFrom", "kolar"); await pg.wait_for_selector("#dList .tag")
+            await pg.press("#dFrom", "Enter"); await pg.wait_for_function("document.querySelector('#dFrom').value.startsWith('Kolar')")
+            n = len(ROUTE_CALLS)
+            await pg.fill("#dTo", "malur"); await pg.wait_for_selector("#dList .tag"); await pg.wait_for_timeout(300)
+            await pg.click("#dList li:has-text('Taluk')"); await pg.wait_for_selector(".d-sum")
+            u = ROUTE_CALLS[-1][1]
+            check("78.12870,13.13390;77.93950,13.00100" in u, f"a district and a taluk mean their main towns, not the middle of the area: {u[60:110]}")
+            check(len(ROUTE_CALLS) == n + 1, "one request for one route")
+            t = (await pg.inner_text("#sheetBody")).replace("\n", " | ")
+            check("35 min" in t and "36.5 km" in t and "in a straight line" in t and "via SH99, SH95" in t, f"distance by road, time and straight line: {t[:150]!r}")
+            check("Turn right onto Tekal Road (SH99)" in t and "take exit 2 onto SH95" in t and "Arrive at Malur" in t and "5.90 km" in t, "turns in words, with steps that need no action joined")
+            check("nearest mapped road is 700 m from" in t and "Fix the map" in t, "says when a place is off the road, and credits OpenStreetMap")
+            await pg.wait_for_timeout(1500); await pg.screenshot(path=OUT / "directions.png")
+            check(pixels(OUT / "directions.png", (29, 78, 216), 40) > 400 and pixels(OUT / "directions.png", (148, 163, 184), 30) > 150, "the route is drawn, with the other one in grey")
+            await pg.click('[data-route="1"]')
+            check("41.2 km" in await pg.inner_text(".d-sum"), "picking the other route shows its distance")
+            await pg.click('[data-by="foot"]'); await pg.wait_for_timeout(1800)
+            check("/routed-foot/" in ROUTE_CALLS[-1][1] and ROUTE_CALLS[-1][0] - ROUTE_CALLS[-2][0] >= 1, "walking asks the walking router")
+            await pg.click('[data-by="car"]'); await pg.wait_for_selector(".d-sum")
+            check("/routed-foot/" in ROUTE_CALLS[-1][1], "a route already fetched is not asked for again")
+            await pg.click("#dSwap"); await pg.wait_for_timeout(1800)
+            check("77.93950,13.00100;78.12870,13.13390" in ROUTE_CALLS[-1][1], "swap turns the route around")
+            link = await pg.evaluate("location.hash")
+            check("from=13.00100,77.93950" in link and "to=13.13390,78.12870" in link and "by=car" in link, f"the route has a link: {link[-120:]}")
+            m = await pg.locator(".mark.b").bounding_box()
+            await pg.mouse.move(m["x"] + 16, m["y"] + 16); await pg.mouse.down(); await pg.mouse.move(m["x"] - 30, m["y"] + 40, steps=6); await pg.mouse.up(); await pg.wait_for_timeout(2500)
+            check((await pg.input_value("#dTo")).startswith("Point in ") and "78.12870,13.13390" not in ROUTE_CALLS[-1][1], f"dragging B changes the route: {await pg.input_value('#dTo')}")
+            await pg.click('[data-act="dir-along"]'); await pg.wait_for_selector("#alongRows .row", timeout=60000)
+            t = await pg.inner_text("#sheetBody")
+            check("Districts" in t and "Walking time" not in t, "places on the way lists the districts the road passes")
+            await pg.click('[data-act="dir-back"]')
+            check(await pg.is_visible(".d-sum"), "and goes back to the directions")
+            await pg.click("#dClose")
+            check(await pg.is_hidden("#dirBar") and await pg.is_visible("#top") and "from=" not in await pg.evaluate("location.hash") and await pg.locator(".mark").count() == 0, "closing Directions clears it")
+            # each end keeps to what was meant for it: slow searches, late GPS, double taps
+            async def slow(r):
+                await asyncio.sleep(1.5); await r.continue_()
+            async def ends(): return [await pg.input_value("#dFrom"), await pg.input_value("#dTo")]
+            async def fresh(tag):
+                await pg.goto(f"http://localhost:{PORT}/?r={tag}#map=9/13.0/77.9"); await pg.wait_for_timeout(2500); await pg.click("#dirBtn")
+            await fresh("slow"); await pg.route("**/search/**", slow)
+            await pg.fill("#dFrom", "kolar"); await pg.press("#dFrom", "Enter"); await pg.focus("#dTo"); await pg.wait_for_timeout(5000)
+            check((await ends())[0].startswith("Kolar") and (await ends())[1] == "", f"a slow search fills the box it was typed in: {await ends()}")
+            await pg.unroute("**/search/**", slow)
+            await fresh("gps")
+            await pg.evaluate("void (navigator.geolocation.getCurrentPosition = ok => setTimeout(() => ok({coords: {latitude: 13.1, longitude: 77.6, accuracy: 9}}), 1500))")
+            await pg.focus("#dFrom"); await pg.click("#dList li:has-text('My location')"); await pg.fill("#dTo", "mal"); await pg.wait_for_timeout(2500)
+            check(await ends() == ["My location", "mal"], f"a late GPS fix doesn't wipe the other box: {await ends()}")
+            await pg.fill("#dTo", ""); await pg.focus("#dFrom"); await pg.fill("#dFrom", ""); await pg.click("#dList li:has-text('My location')")
+            await pg.fill("#dFrom", "kolar"); await pg.wait_for_selector("#dList .tag"); await pg.press("#dFrom", "Enter"); await pg.wait_for_timeout(2500)
+            check((await ends())[0].startswith("Kolar"), f"nor replace a place picked meanwhile: {await ends()}")
+            await pg.fill("#dTo", "malur"); await pg.wait_for_selector("#dList .tag"); await pg.press("#dTo", "Enter"); await pg.wait_for_selector(".d-sum")
+            await pg.fill("#dTo", "")
+            check(await pg.is_hidden("#sheet") and "&to=" not in await pg.evaluate("location.hash"), "emptying a box takes the old route away")
+            await fresh("tap"); await pg.keyboard.press("Escape"); await pg.mouse.dblclick(150, 420); await pg.wait_for_timeout(1500)
+            check(await ends() == ["", ""], f"a double tap zooms and sets no end: {await ends()}")
+            await pg.mouse.click(120, 420); await pg.wait_for_timeout(500); await pg.mouse.click(260, 560); await pg.wait_for_selector(".d-sum"); await pg.wait_for_timeout(1500)
+            check(all(x.startswith("Point in") for x in await ends()), f"two quick taps set A and B: {await ends()}")
+            for q, near in (("mysuru", (76.65, 12.31)), ("ballari", (76.92, 15.14)), ("vijayapura", (75.72, 16.83)), ("mangaluru", (74.85, 12.88)), ("gadag", (75.62, 15.43)), ("hubballi", (75.12, 15.36)), ("tumakuru", (77.10, 13.34)), ("belagavi", (74.50, 15.85))):
+                await fresh("end" + q); await pg.fill("#dTo", q); await pg.wait_for_selector("#dList .tag"); await pg.press("#dTo", "Enter"); await pg.wait_for_function("location.hash.includes('to=')")
+                la, lo = map(float, re.search(r"to=([-\d.]+),([-\d.]+)", await pg.evaluate("location.hash")).groups())
+                km = ((la - near[1]) ** 2 + ((lo - near[0]) * 0.97) ** 2) ** .5 * 111
+                check(km < 6, f"{q} means the city: {km:.1f} km from its middle")
+            await pg.goto(f"http://localhost:{PORT}/?r=dir2{link}"); await pg.wait_for_selector(".d-sum", timeout=20000)
+            check((await pg.input_value("#dFrom")).startswith("Malur"), "a shared route link opens the route")
+            await pg.goto(f"http://localhost:{PORT}/?r=dir3#map=9/13.0/77.9&from=3.0,73.0&to=13.0,77.9"); await pg.wait_for_selector("#sheet .warn", timeout=20000)
+            check("No road route found" in await pg.inner_text("#sheetBody") and "in a straight line" in await pg.inner_text("#sheetBody"), "no road: says so, with the straight distance")
+            await sheet_at(pg, "13.13670,78.13260"); await pg.click('[data-act="dir"]')
+            check((await pg.input_value("#dTo")).startswith("Kolar"), "Directions on a place sheet fills in To")
+            await pg.click("#exploreBtn")
+            # the tabs and SOS stay on screen at every size and zoom, and nothing covers them
+            onscreen = """() => { const v = visualViewport, out = [];
+              for (const q of ['#exploreBtn', '#dirBtn', '#layersBtn', '#measureBtn', '#savedBtn', '#helpBtn', '#locateBtn']) {
+                const e = document.querySelector(q), r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+                const seen = r.left >= v.offsetLeft - 1 && r.right <= v.offsetLeft + v.width + 1 && r.top >= v.offsetTop - 1 && r.bottom <= v.offsetTop + v.height + 1;
+                if (!seen || !e.contains(document.elementFromPoint(x, y))) out.push(q); }
+              return out; }"""
+            for name, w, h, touch, zoom in (("phone", 360, 640, True, 1), ("phone, page pinched 2x", 400, 860, True, 2), ("phone on its side", 800, 360, True, 1), ("desktop", 1366, 680, False, 1),
+                                            ("desktop at 250%", 546, 272, False, 1), ("desktop at 175%", 780, 390, False, 1), ("desktop site on a phone", 980, 2000, True, 1)):
+                cx = await b.new_context(viewport={"width": w, "height": h}, has_touch=touch, is_mobile=touch, **({"screen": {"width": 412, "height": 860}} if h == 2000 else {}))
+                pz = await cx.new_page(); await routes(pz)
+                await pz.goto(f"http://localhost:{PORT}/#map=12/13.1367/78.1326&at=13.13670,78.13260"); await pz.wait_for_selector("#elevRow .row", timeout=30000)
+                if zoom > 1:
+                    await (await cx.new_cdp_session(pz)).send("Emulation.setPageScaleFactor", {"pageScaleFactor": zoom}); await pz.wait_for_timeout(500)
+                gone = [f"card: {await pz.evaluate(onscreen)}"]
+                if zoom == 1:
+                    for tab in ("layersBtn", "savedBtn", "measureBtn", "dirBtn"):
+                        await pz.click("#" + tab); await pz.wait_for_timeout(250); gone.append(f"{tab}: {await pz.evaluate(onscreen)}")
+                    await pz.goto(f"http://localhost:{PORT}/?r=z{link}"); await pz.wait_for_selector(".d-sum", timeout=20000); await pz.wait_for_timeout(300)
+                    gone.append("travel modes: " + str(await pz.evaluate("""() => [...document.querySelectorAll('[data-by],#dSwap,#dClose,#dFrom,#dTo')].filter(e => { const r = e.getBoundingClientRect(); return (e.matches('input') && r.width < 80) || !e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }).map(e => e.id || e.dataset.by)""")))
+                await pz.screenshot(path=OUT / f"ui_{w}x{h}.png")
+                check(all(g.endswith("[]") for g in gone), f"tabs, SOS and location stay on screen: {name} {[g for g in gone if not g.endswith('[]')]}")
+                await cx.close()
             # names in the local language, and neighbourhoods
             t = await sheet_at(pg, "13.13670,78.13260")
             check(t.count("ಕೋಲಾರ") >= 2 and "ಜಿಲ್ಲೆ" not in t and "ಕರ್ನಾಟಕ" in t, f"Kolar: district, taluk and state in Kannada: {t[:260]!r}")

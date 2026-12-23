@@ -18,6 +18,7 @@
 - **Postal codes outside India**: the sheet shows the nearest postal code (GeoNames).
 - **Road warnings, worldwide.** Roads and bridges under construction, fords and roads closed to the public are drawn in the Roads view, and the sheet warns when you tap near one (OpenStreetMap data).
 - **Parks and protected areas** (Map views → Parks, reserves and forests): national parks, nature reserves, wildlife sanctuaries and reserve forests worldwide. The sheet says when a spot is inside one, and in Karnataka links to the official trek bookings (Aranya Vihaara).
+- **Directions** from A to B by car, cycle or on foot: distance, time, turns, other routes, and the districts and taluks on the way.
 - **Names in the local language** (ಕನ್ನಡ, हिन्दी, தமிழ், తెలుగు, മലയാളം, …) for Indian states, districts, taluks and many villages, and search by typing them. **Neighbourhoods** of cities worldwide.
 - **Gram panchayats** as their own border between taluk and village, **city wards** for 23 Indian cities, **districts and counties worldwide**, and **ZIP code areas** in the USA.
 - **House numbers, shops and services** (Map views), and a link to street photos (Mapillary) for any spot.

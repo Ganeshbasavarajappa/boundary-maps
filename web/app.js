@@ -46,6 +46,7 @@ const ICON = {
   flag: '<svg viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>',
   down: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   phone: '<svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>',
+  go: '<svg viewBox="0 0 24 24"><path d="M12 2.8l9.2 9.2-9.2 9.2L2.8 12z"/><path d="M9 14.5V12a1 1 0 0 1 1-1h4.5M12.5 8.8l2.2 2.2-2.2 2.2"/></svg>',
   msg: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>',
 };
@@ -110,7 +111,7 @@ async function init() {
   if (hy >= 1 && hy <= THIS_YEAR) { year = hy; views.add('history'); }
   if (!webglOK()) {   // no map, but search, "what's here" and exports still work
     notice('This browser has WebGL turned off, so the map can’t be drawn. Search and “What’s at my location” still work.');
-    $('#layersBtn').hidden = true; $('#measureBtn').hidden = true;
+    $('#layersBtn').hidden = $('#measureBtn').hidden = $('.zooms').hidden = true;
     bindUI();
     if (views.has('history')) yearBar(true);
     openFromHash(hashParams());
@@ -125,19 +126,20 @@ async function init() {
   map.addControl(new maplibregl.ScaleControl({ maxWidth: 90 }), 'bottom-left');
   geo = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: false, fitBoundsOptions: { maxZoom: 14 } });
   map.addControl(geo, 'bottom-right');
-  geo.on('geolocate', p => showHere({ lng: p.coords.longitude, lat: p.coords.latitude }, { mine: true }));
+  geo.on('geolocate', p => dir.on || measuring || showHere({ lng: p.coords.longitude, lat: p.coords.latitude }, { mine: true }));
   geo.on('error', () => toast('Couldn’t get your location. Check that location access is allowed.'));
-  map.on('zoom', hint); map.on('idle', hint);
+  map.on('idle', hint);
   map.on('click', e => {
     if (measuring) return addPoint(e.lngLat);
     clearTimeout(tapTimer);
+    if (dir.on) { tapTimer = setTimeout(() => dirTap(e), 280); return; }
     const poi = poiAt(e.point);
     tapTimer = setTimeout(() => (poi ? showHere(poi.ll, { poi }) : showHere(e.lngLat)), 280);
   });
   map.on('styleimagemissing', e => { if (ICON_DRAW[e.id]) map.addImage(e.id, drawIcon(e.id), { pixelRatio: 2 }); });
   map.on('dblclick', () => clearTimeout(tapTimer));
   map.on('zoomstart', () => clearTimeout(tapTimer));
-  map.on('style.load', () => { drawMeasure(); if (selected) paintSel(selected, true); apply3D(); });
+  map.on('style.load', () => { drawMeasure(); drawDir(); if (selected) paintSel(selected, true); apply3D(); });
   cleanAreas().catch(() => {});
   bindUI();
   if (views.has('history')) yearBar(true);
@@ -250,6 +252,10 @@ async function buildStyle(waitForContours = true) {
   s.layers.push({ id: 'm_fill', type: 'fill', source: 'measure', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#f59e0b', 'fill-opacity': 0.18 } });
   s.layers.push({ id: 'm_line', type: 'line', source: 'measure', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#d97706', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
   s.layers.push({ id: 'm_pt', type: 'circle', source: 'measure', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#d97706', 'circle-stroke-width': 2.5 } });
+  s.sources.dir = { type: 'geojson', data: { type: 'FeatureCollection', features: [] } };
+  const road = (id, on, color, width) => s.layers.push({ id, type: 'line', source: 'dir', filter: ['==', ['get', 'on'], on], layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': color, 'line-width': width } });
+  road('dir_alt_edge', false, '#fff', 8); road('dir_alt', false, '#94a3b8', 5);
+  road('dir_edge', true, '#fff', 10); road('dir_line', true, '#1d4ed8', 6);
   s.sources['route-at'] = { type: 'geojson', data: { type: 'FeatureCollection', features: [] } };
   s.layers.push({ id: 'route_at', type: 'circle', source: 'route-at', paint: { 'circle-radius': 7, 'circle-color': '#92400e', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
   return s;
@@ -491,6 +497,7 @@ async function setView(id, on) {
   store.set('views', [...views].filter(v => v !== 'history'));   // the past is not kept for the next visit: a link (y=) is
   if (id === 'history') {   // the year bar and the sheet follow, map or not
     if (on && measuring) setMeasure(false);
+    if (on && dir.on) setDir(false);
     yearBar(on);
     if (!on) { const b = $('#histBox'); if (b) b.innerHTML = ''; } else if ($('#histBox')) refreshHist();
   }
@@ -799,12 +806,41 @@ function elevHTML() {
   return plainRow('#92400e', 'Height', `${fmt(m)} m ${m >= 0 ? 'above' : 'below'} sea level`, `About ${fmt(Math.round(m * 3.28084))} ft · from 30 m elevation data`);
 }
 
+// The chip under the search box: the place in the middle of the map, from the border tiles already on screen (nothing is
+// downloaded for it), and which borders appear on zooming in. It keeps saying where you are when no name label is in view.
 function hint() {
   if (!map) return;
-  const z = map.getZoom();
-  const lv = LAYERS.filter(l => l.kind === 'level' && visible.has(l.id));
-  const cur = [...lv].reverse().find(l => z >= l.minzoom), next = lv.find(l => z < l.minzoom);
-  $('#hint').textContent = [cur && `${cur.label} borders`, next && `zoom in for ${next.label.toLowerCase()}`].filter(Boolean).join(' · ');
+  const z = map.getZoom(), lv = LAYERS.filter(l => l.kind === 'level' && visible.has(l.id)), names = {};
+  const ids = lv.filter(l => z >= l.minzoom).flatMap(L => L.keys.map(k => 'f_' + k)).filter(id => map.getLayer(id));
+  if (z >= 4) for (const f of map.queryRenderedFeatures(map.project(map.getCenter()), { layers: ids })) names[f.sourceLayer] ||= f.properties.name;
+  const chain = lv.map(l => names[l.id]).filter((n, i, all) => n && n !== all[i - 1]).slice(z >= 6 ? -3 : -2);
+  const next = lv.find(l => z < l.minzoom), more = next && z < 9 ? `zoom in for ${next.label.toLowerCase()} borders` : '';
+  const h = $('#hint');
+  h.textContent = [chain.join(' › '), more].filter(Boolean).join(' · ');
+  h.hidden = !h.textContent;
+  h.setAttribute('aria-label', `Middle of the map: ${h.textContent}. Press for details.`);
+}
+// a pin on the tapped spot, and the map nudged when a card would cover it
+let pin = null;
+function setPin(ll) {
+  if (pin) { pin.remove(); pin = null; }
+  if (map && ll) pin = new maplibregl.Marker({ color: '#dc2626' }).setLngLat(ll).addTo(map);
+}
+function freeArea() {   // the part of the map no bar or card covers, in pixels
+  const box = q => { const e = $(q); return e && !e.hidden ? e.getBoundingClientRect() : null; };
+  const wide = isWide(), sheet = box('#sheet') || box('#panel'), bar = box('#dirBar') || box('#measureBar') || box('#yearBar') || box('#top');
+  const a = { left: 16, top: (bar?.bottom || 60) + 14, right: innerWidth - 66, bottom: innerHeight - 20 };
+  if (wide) { a.left = Math.max(sheet?.right || 0, box('#tabs')?.right || 0) + 20; a.top = sheet ? 20 : a.top; } else a.bottom = (sheet?.top ?? box('#tabs').top) - 14;
+  return a;
+}
+const isWide = () => getComputedStyle($('#tabs')).flexDirection === 'column';   // tabs down the side (style.css decides), not along the bottom
+function revealSpot(ll) {
+  if (!map) return;
+  const a = freeArea(), p = map.project(ll);
+  if (a.right - a.left < 80 || a.bottom - a.top < 60) return;   // hardly any map in view: leave it
+  const dx = p.x < a.left ? p.x - a.left - 30 : p.x > a.right ? p.x - a.right + 30 : 0;
+  const dy = p.y - 40 < a.top ? p.y - 60 - a.top : p.y > a.bottom ? p.y - (a.top + a.bottom) / 2 - 15 : 0;
+  if (dx || dy) map.panBy([dx, dy], { duration: 350 });
 }
 
 /* ------------------------------------------------------------------ selection */
@@ -837,10 +873,12 @@ async function lookup(lng, lat) {
 }
 
 async function showHere(ll, opts = {}) {
+  if (dir.on) setDir(false);
   const my = ++sheetSeq;
   ll = { lng: ((ll.lng + 540) % 360) - 180, lat: ll.lat };
   $('#results').hidden = true; closePanel();
   openSheet('<div class="loading">Looking up this spot…</div>');
+  setPin(ll);
   // road warnings and protected areas (OpenStreetMap tile under the spot), read alongside the borders
   const envP = surroundings(ll, map ? map.getZoom() : 16).catch(e => { console.warn('surroundings', e); return null; });
   const hits = await lookup(ll.lng, ll.lat);
@@ -858,6 +896,7 @@ async function showHere(ll, opts = {}) {
   select(pick ? hits[pick].key : null, pick ? hits[pick].id : 0);
   if (!opts.keepView && map && map.getZoom() < 4) map.easeTo({ center: ll, zoom: 6 });
   renderHere();
+  if (!(map && !opts.keepView && map.getZoom() < 4)) revealSpot(ll);
   if (views.has('history')) refreshHist();
   setHash({ at: `${ll.lat.toFixed(5)},${ll.lng.toFixed(5)}`, sel: null, n: null, poi: opts.poi ? `${opts.poi.layer}:${opts.poi.fid}` : null });
   if (!early) envP.then(v => {   // arrived late: added below the rows, so nothing the user may be tapping moves
@@ -934,28 +973,33 @@ function renderHere() {
     <h2 class="sh-title">${esc(here.title)}${!here.poi && top && hits[top].props.local ? ` <span class="loc">${esc(hits[top].props.local)}</span>` : ''}</h2>
     <div class="sh-sub">${esc(sub)}</div>
     <div id="histBox">${histHTML()}</div>
+    <div class="actions main"><button class="primary" data-act="dir">${ICON.go}Directions</button>
+      <button data-act="save" aria-pressed="${saved}">${ICON.star}${saved ? 'Saved' : 'Save'}</button>
+      <button data-act="share">${ICON.share}Share</button></div>
     ${here.warnTop ? warnHTML() : ''}
     <div class="rows">${here.poi ? poiHTML(here.poi) : ''}${shownRows(here).map(id => rowHTML(id, hits[id])).join('')}<div id="elevRow">${elevHTML()}</div><div id="parkRow">${parkHTML()}</div></div>
     <div id="warnBox">${here.warnTop ? '' : warnHTML()}</div>
-    <div class="actions">
-      <button data-act="share">${ICON.share}Share</button>
-      <button data-act="save" aria-pressed="${saved}">${ICON.star}${saved ? 'Saved' : 'Save'}</button>
+    ${codesHTML(ll, isIndia(hits))}
+    <h3 class="sh-h">More</h3>
+    <div class="links">
       <a href="https://www.google.com/maps/search/?api=1&query=${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}" target="_blank" rel="noopener">${ICON.pin}Google Maps</a>
       ${land ? `<a href="https://${land[1]}/" target="_blank" rel="noopener">${ICON.doc}Land records (${esc(land[0])})</a>` : ''}
       <a href="https://www.mapillary.com/app/?lat=${ll.lat.toFixed(6)}&lng=${ll.lng.toFixed(6)}&z=17" target="_blank" rel="noopener">${ICON.pin}Street photos (Mapillary)</a>
       <a href="${esc(issueURL())}" target="_blank" rel="noopener">${ICON.flag}Report a wrong border</a>
       <a href="https://www.openstreetmap.org/note/new#map=18/${ll.lat.toFixed(5)}/${ll.lng.toFixed(5)}" target="_blank" rel="noopener">${ICON.pin}Add a missing road or place</a>
     </div>
-    ${codesHTML(ll, isIndia(hits))}
     ${inKA ? '<div class="note">Survey numbers and plot borders: use the Dishaank app (KSRSAC, Government of Karnataka).</div>' : ''}
     <div class="note">Tap a name to outline it. Borders are indicative, not for legal use.</div>`);
 }
 
+let lastRow = null;   // the search result in the sheet, for its Directions button
 /* a single boundary, opened from search, a shared link or a row tap */
 async function openFeature(id, fid, row, opts = {}) {
+  if (dir.on) setDir(false);
   const my = ++sheetSeq;
   const L = BY[id], asked = row?.v ? `${id}--${row.v}` : opts.key, key = L.keys.includes(asked) ? asked : L.keys[0];   // older links don't name the part
-  select(key, fid);
+  select(key, fid); setPin(null);
+  lastRow = row ? { ...row, l: id } : null;
   let f = null;
   if (L.export) { try { f = await getJSON(`shapes/${id}/${fid}.json?v=${V}`); } catch { /* no shape file */ } }
   if (my !== sheetSeq) return;
@@ -969,20 +1013,26 @@ async function openFeature(id, fid, row, opts = {}) {
       map.flyTo({ center: row.c, zoom: 13.5, offset: [(pad.left - pad.right) / 2, (pad.top - pad.bottom) / 2], duration: 1200 });
     }
   }
+  if (!lastRow?.b && !lastRow?.c && bbox) lastRow = { n: name, l: id, p: parents, b: bbox };
   setHash({ sel: `${key}:${fid}`, n: name || null, at: null });
   openSheet(`
     <h2 class="sh-title">${esc(name)}</h2>
     <div class="sh-sub">${esc(L.label)}${parents ? ' in ' + esc(parents) : ''}</div>
-    <div class="actions">
+    <div class="actions main">
+      ${lastRow?.b || lastRow?.c || bbox ? `<button class="primary" data-act="dir-sel">${ICON.go}Directions</button>` : ''}
       <button data-act="share-sel">${ICON.share}Share</button>
       ${f ? `<button data-dl="${id}:${fid}:kml">${ICON.down}KML (Google Earth)</button><button data-dl="${id}:${fid}:geojson">${ICON.down}GeoJSON</button>` : ''}
     </div>
     <div class="note">Tap anywhere inside to see the village, taluk, constituency and more for that spot.</div>`);
 }
 
-function fitPad() {
-  const wide = innerWidth >= 760;
-  return { top: 70, left: wide ? 430 : 24, right: 64, bottom: wide ? 30 : Math.max(20, Math.min(innerHeight * 0.42, 360, innerHeight - 200)) };
+function fitPad() {   // room for the bars, tabs and card around a place the map flies to
+  const wide = isWide(), w = innerWidth, h = innerHeight;
+  const p = wide ? { top: 76, left: Math.min($('#tabs').offsetWidth + 420, w * 0.62), right: 66, bottom: 30 }
+    : { top: 76, left: 24, right: 64, bottom: Math.min(h * 0.5, 420) + 60 };
+  if (p.top + p.bottom > h - 90) { p.bottom = Math.max(10, h - 90 - p.top); }
+  if (p.left + p.right > w - 90) { p.left = Math.max(10, w - 90 - p.right); }
+  return p;
 }
 function bboxOf(g) {
   const b = [180, 90, -180, -90];
@@ -1234,6 +1284,8 @@ function renderHelp() {
 }
 function helpSheet() {
   if (measuring) setMeasure(false);
+  if (dir.on) setDir(false);
+  setPin(null);
   closePanel(); $('#results').hidden = true; select(null); stopHelp();
   const my = ++sheetSeq;
   help = { my, fix: null, err: null, hits: null, env: null, em: null, last: store.get('country', null) };
@@ -1313,12 +1365,13 @@ function drawMeasure() {
   $('#mArea').textContent = mPts.length > 2 && !mRoute ? `Area ${fmtArea(area(mPts))}` : '';
 }
 function setMeasure(on) {
+  if (on && dir.on) setDir(false);
   measuring = on;
-  $('#measureBtn').classList.toggle('on', on);
   $('#measureBar').hidden = !on;
   if (on) { closeSheet(); closePanel(); if (views.has('history')) setView('history', false); toast('Tap the map to measure, or open a GPX or KML route'); }
   else { mPts = []; mRoute = false; mName = null; drawMeasure(); }
   if (map) map.getCanvas().style.cursor = on ? 'crosshair' : '';
+  syncUI();
 }
 
 /* ------------------------------------------------------------------ trek planner */
@@ -1535,11 +1588,11 @@ async function routeSheet(pts, name = 'Your route') {
   }
   const known = hs.filter(Number.isFinite), { up, down } = climbOf(hs), prof = profileSVG(samples, hs);
   if (prof) { route.x = prof.x; route.y = prof.y; }
-  openSheet(`<h2 class="sh-title">${esc(name)}</h2>
+  openSheet(`${dir.on ? '<button class="back" data-act="dir-back">‹ Back to directions</button>' : ''}<h2 class="sh-title">${esc(name)}</h2>
     <div class="sh-sub">${fmtDist(total)}${known.length ? ` · ↑ ${fmt(up)} m climb · ↓ ${fmt(down)} m descent` : ''}</div>
     ${prof ? `${prof.svg}<div class="prof-at" id="profAt" aria-live="polite">Tap or drag on the profile to see that point on the map.</div>` : ''}
     <div class="rows">${known.length ? plainRow('#92400e', 'Highest point', `${fmt(Math.max(...known))} m`) + plainRow('#92400e', 'Lowest point', `${fmt(Math.min(...known))} m`) : ''}
-      ${plainRow('#0f766e', 'Walking time', `About ${walkTime(total, up)}`, 'Naismith’s rule: 5 km an hour, plus an hour for every 600 m climbed. Allow for breaks, terrain and weather.')}</div>
+      ${dir.on && dir.by !== 'foot' ? '' : plainRow('#0f766e', 'Walking time', `About ${walkTime(total, up)}`, 'Naismith’s rule: 5 km an hour, plus an hour for every 600 m climbed. Allow for breaks, terrain and weather.')}</div>
     ${known.length ? '' : '<div class="note">Heights are not available for this route.</div>'}
     <h3 class="sh-h">Along the way</h3><div class="rows" id="alongRows"><div class="loading">Finding the places this route passes through…</div></div>
     <div class="actions"><button data-act="route-gpx">${ICON.down}GPX</button><button data-act="route-kml">${ICON.down}KML (Google Earth)</button></div>
@@ -1819,6 +1872,7 @@ function historyLayers(sat) {
   ];
 }
 function yearBar(on) {
+  setTimeout(syncUI);   // after the view is switched
   $('#yearBar').hidden = !on;
   if (on) { syncYear(); setHash({ y: year }); } else setHash({ y: null });
 }
@@ -1877,10 +1931,354 @@ function refreshHist(delay = 0) {
 }
 
 /* ------------------------------------------------------------------ panels */
-function openPanel(html) { $('#results').hidden = true; $('#panelBody').innerHTML = html; $('#panel').hidden = false; }   // results sit above panels
-function closePanel() { $('#panel').hidden = true; }
-function openSheet(html) { setRouteAt(null); $('#sheetBody').innerHTML = html; $('#sheet').hidden = false; }
-function closeSheet() { setRouteAt(null); $('#sheet').hidden = true; }
+function openPanel(html) { $('#results').hidden = true; $('#panelBody').innerHTML = html; $('#panel').hidden = false; syncUI(); }   // results sit above panels
+function closePanel() { $('#panel').hidden = true; syncUI(); }
+function openSheet(html) { setRouteAt(null); const s = $('#sheet'); if (s.hidden) sizeSheet(''); $('#sheetBody').innerHTML = html; s.hidden = false; }
+function closeSheet() { setRouteAt(null); $('#sheet').hidden = true; setPin(null); }
+
+/* the card on phones: drag its handle (or press it) for a small, half or full card; drag it down to close it */
+function sizeSheet(size) { const s = $('#sheet'); s.style.height = ''; s.classList.toggle('tall', size === 'tall'); s.classList.toggle('peek', size === 'peek'); }
+function setupSheet() {
+  const s = $('#sheet'), g = $('#grip');
+  let y0 = 0, h0 = 0, moved = false, on = false;
+  g.addEventListener('pointerdown', e => { on = true; moved = false; y0 = e.clientY; h0 = s.offsetHeight; g.setPointerCapture(e.pointerId); });
+  g.addEventListener('pointermove', e => {
+    if (!on) return;
+    if (Math.abs(e.clientY - y0) > 6) moved = true;
+    if (moved) { s.classList.remove('peek'); s.classList.add('tall'); s.style.height = `${Math.max(60, h0 + y0 - e.clientY)}px`; }
+  });
+  const end = () => {
+    if (!on) return;
+    on = false;
+    if (!moved) return;
+    const h = s.offsetHeight, vh = innerHeight;
+    if (h < 100 && !dir.on) $('#sheetClose').click(); else sizeSheet(h < vh * 0.28 ? 'peek' : h > vh * 0.6 ? 'tall' : '');
+  };
+  g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+  g.addEventListener('click', () => { if (!moved) sizeSheet(s.classList.contains('tall') ? '' : s.classList.contains('peek') ? '' : 'tall'); moved = false; });
+}
+
+/* tabs: always on screen. The current one follows what is open, however it was opened. */
+function syncUI() {
+  const title = $('#panel').hidden ? '' : $('#panel h2')?.textContent || '';
+  const cur = title === 'Layers' ? 'layersBtn' : title === 'Saved places' ? 'savedBtn' : dir.on ? 'dirBtn' : measuring ? 'measureBtn' : 'exploreBtn';
+  for (const t of document.querySelectorAll('.tab')) t.id === cur ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current');
+  document.body.classList.toggle('dir', dir.on);
+  document.body.classList.toggle('busy', dir.on || measuring || views.has('history'));   // a bar at the top replaces the place chip
+}
+// If the page itself is zoomed (pinched, or a browser that forces zoom on), the tabs and SOS stay at the edges of what is
+// in view and keep their size. Pinching a card or bar doesn't zoom the page (touch-action in style.css): the map does that.
+function pinTabs() {
+  const v = window.visualViewport, tabs = $('#tabs'), fabs = $('#fabs');
+  if (!v) return;
+  if (v.scale < 1.02) { tabs.style.transform = fabs.style.transform = ''; return; }
+  const k = 1 / v.scale, below = !isWide();
+  tabs.style.transformOrigin = '0 0';
+  tabs.style.transform = `translate(${v.offsetLeft}px,${below ? v.offsetTop + v.height - tabs.offsetHeight * k - tabs.offsetTop : v.offsetTop}px) scale(${k})`;
+  fabs.style.transformOrigin = '100% 0';
+  fabs.style.transform = `translate(${v.offsetLeft + v.width - 10 * k - (fabs.offsetLeft + fabs.offsetWidth)}px,${v.offsetTop + 10 * k - fabs.offsetTop}px) scale(${k})`;
+}
+function setupScreen() {
+  // "Desktop site" on a phone lays the page out about 980 px wide and shrinks it: draw the controls bigger to make up for it
+  const small = Math.min(screen.width, screen.height);
+  const shrunk = () => document.documentElement.classList.toggle('shrunk', matchMedia('(pointer: coarse)').matches && small < 600 && innerWidth > (innerWidth < innerHeight ? small : Math.max(screen.width, screen.height)) * 1.5);
+  shrunk(); addEventListener('resize', shrunk); addEventListener('orientationchange', shrunk);
+  document.body.classList.toggle('big', !!store.get('big', false));
+  if (window.visualViewport) { visualViewport.addEventListener('resize', pinTabs); visualViewport.addEventListener('scroll', pinTabs); }
+  document.addEventListener('gesturestart', e => { if (!e.target.closest?.('#map')) e.preventDefault(); });   // Safari
+  const tall = () => {   // cards stay below the bar at the top
+    const bar = [...document.querySelectorAll('#dirBar,#measureBar,#yearBar')].find(b => !b.hidden);
+    document.documentElement.style.setProperty('--bar', `${bar ? Math.round(bar.getBoundingClientRect().bottom) : 0}px`);
+  };
+  const ro = new ResizeObserver(tall);
+  document.querySelectorAll('#dirBar,#measureBar,#yearBar').forEach(b => ro.observe(b));
+}
+
+/* ------------------------------------------------------------------ directions: from A to B by road */
+// Routes come from FOSSGIS's public OSRM server (OpenStreetMap roads). Its rules: at most one request a second, no heavy
+// use, credit with a "fix the map" link. So a route is asked for only when both ends are set, and answers are kept.
+const ROUTER = 'https://routing.openstreetmap.de';
+const BY_NAME = { car: 'Drive', bike: 'Cycle', foot: 'Walk' };
+const dir = { on: false, by: 'car', from: null, to: null, routes: null, pick: 0, seq: 0, field: 'from', choose: null, marks: [], req: { from: 0, to: 0 } };   // an end: {name, ll, mine?, about?}
+const dirCache = new Map();
+let dirLast = 0;
+const endInput = k => $(k === 'from' ? '#dFrom' : '#dTo');
+
+function setDir(on, ends = {}) {
+  if (on && measuring) setMeasure(false);
+  if (on && views.has('history')) setView('history', false);
+  const was = dir.on;
+  dir.on = on; dir.choose = null; dir.req.from++; dir.req.to++;   // answers still on their way (GPS, searches) are for the old ends
+  $('#dirBar').hidden = !on; $('#top').hidden = on; $('#dList').hidden = true;
+  if (on) {
+    closePanel(); $('#results').hidden = true;
+    if (!was) { sheetSeq++; closeSheet(); select(null); setHash({ at: null, sel: null, n: null, poi: null }); }
+    Object.assign(dir, ends);
+    dirChanged();
+  } else {
+    dir.seq++; Object.assign(dir, { from: null, to: null, routes: null });
+    sheetSeq++; closeSheet(); drawDir();
+    setHash({ from: null, to: null, fn: null, tn: null, by: null });
+  }
+  syncUI();
+}
+function showEnds() {   // names in the boxes, but never over what someone is typing
+  for (const k of ['from', 'to']) if (document.activeElement !== endInput(k)) endInput(k).value = dir[k]?.name || '';
+}
+function dirHash() {
+  const at = e => (e ? `${e.ll.lat.toFixed(5)},${e.ll.lng.toFixed(5)}` : null), nm = e => (e ? (e.mine ? 'Shared location' : e.name) : null);
+  setHash({ from: at(dir.from), to: at(dir.to), fn: nm(dir.from), tn: nm(dir.to), by: dir.from || dir.to ? dir.by : null });
+}
+function dirChanged(move = true) {   // an end or the way of travel changed
+  showEnds();
+  for (const b of document.querySelectorAll('[data-by]')) b.setAttribute('aria-pressed', b.dataset.by === dir.by);
+  dir.routes = null; dir.pick = 0;
+  dirHash();
+  drawDir();
+  if (dir.from && dir.to) return findRoute();
+  dir.seq++; sheetSeq++; closeSheet();
+  const only = dir.from || dir.to;
+  if (only && map && move) map.easeTo({ center: only.ll, zoom: Math.max(map.getZoom(), 9), duration: 600 });
+}
+function setEnd(k, end) {
+  const other = k === 'from' ? 'to' : 'from', busy = document.activeElement === endInput(other);   // the other box is being filled in: leave it alone
+  if (!end) return toast('That area is too large to travel to. Pick a town in it, or choose the spot on the map.');
+  dir.req[k]++; dir[k] = end; dir.choose = null;
+  endInput(k).blur();
+  if (!busy) $('#dList').hidden = true;
+  dirChanged(!busy);
+  if (!dir[other] && !busy && matchMedia('(pointer: fine)').matches) endInput(other).focus();
+}
+
+// The point to travel to for a search result. A district or taluk is a large area: its main town (the place of the same
+// name inside it) is meant, or, failing that, its middle, and then the sheet says so.
+async function endFor(r) {
+  if (r.spot) return { name: r.n, ll: { lng: r.spot.lng, lat: r.spot.lat } };
+  const parent = String(r.p || '').split(',')[0].trim(), short = r.d || r.n;
+  const name = parent && parent !== short ? `${short}, ${parent}` : short;
+  const b = r.b, mid = r.c || [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+  if (Math.abs(mid[0]) > 180 || Math.abs(mid[1]) > 90 || (b && b[2] - b[0] > 180)) return null;   // also a country on both sides of 180°: its "middle" is elsewhere
+  if (r.c) return { name, ll: { lng: r.c[0], lat: r.c[1] } };
+  if (['district', 'taluk'].includes(r.l) && !(r.l === 'district' && r.i)) {   // i: 1 = districts outside India
+    const bare = n => norm(String(n).replace(/\(.*?\)|\*/g, '')), wants = [short, ...(r.o || [])].map(bare);   // o: older names (Mysore), which village lists still use
+    const rows = (await Promise.all([...new Set(wants.map(shardKey))].map(k => shard(k).catch(() => [])))).flat();
+    const inside = c => c && c[0] >= b[0] && c[0] <= b[2] && c[1] >= b[1] && c[1] <= b[3], off = c => (c[0] - mid[0]) ** 2 + (c[1] - mid[1]) ** 2;
+    const rank = t => {   // a municipality of that name; one whose name starts with it (Gadag-Betigeri); else a plain village at its seat (Belagavi in Belagavi taluk, Belagavi district)
+      const n = bare(t.n), same = wants.includes(n), town = /\((M Corp|M|MC|CMC|TMC|NPP|NP|TP|NN|NAC|CB|MB|CT)\b/i.test(t.n);
+      return town && same ? 0 : town && wants.some(w => n.startsWith(w)) ? 1 : same && !/rural/i.test(t.n) && t.p.split(', ').slice(0, r.l === 'taluk' ? 1 : 2).every(x => wants.includes(bare(x))) ? 2 : 9;
+    };
+    const town = rows.filter(t => t.l === 'village' && inside(t.c) && rank(t) < 9).sort((x, y) => rank(x) - rank(y) || !!x.d - !!y.d || off(x.c) - off(y.c))[0]
+      || rows.filter(t => t.l === 'rail' && inside(t.c) && wants.some(w => norm(t.n).startsWith(w))).sort((x, y) => (x.i ?? 9) - (y.i ?? 9) || off(x.c) - off(y.c))[0];
+    if (town) return { name, ll: { lng: town.c[0], lat: town.c[1] } };
+  }
+  return { name, ll: { lng: mid[0], lat: mid[1] }, about: BY[r.l]?.label.toLowerCase().split(' / ')[0].replace(/ \(.*/, '') || 'area' };
+}
+function setupDir() {
+  const ul = $('#dList');
+  let list = [], cur = -1, timer, seq = 0;
+  const other = () => (dir.field === 'from' ? 'to' : 'from');
+  const start = () => [...(dir[other()]?.mine ? [] : [{ go: 'mine', n: 'My location', p: 'Uses GPS' }]), ...(map ? [{ go: 'map', n: 'Choose on the map', p: 'Tap the exact spot' }] : []),
+    ...store.get('saved', []).slice(0, 4).map(s => ({ n: s.name, p: `Saved · ${s.sub || ''}`, end: { name: s.name, ll: { lng: s.lng, lat: s.lat } } }))];
+  const render = () => {
+    ul.innerHTML = list.length ? list.map((r, i) => `<li role="option" id="dOpt${i}" data-i="${i}" aria-selected="${i === cur}">${r.go ? ICON[r.go === 'mine' ? 'pin' : 'flag'] : ''}<span>${esc(r.d ? `${r.n} (${r.d})` : r.n)}${r.l ? `<span class="tag" style="background:${(BY[r.l] || SPOT).color}">${esc((BY[r.l] || SPOT).label)}</span>` : ''}<small>${esc(r.p || '')}</small></span></li>`).join('')
+      : '<li class="empty">No matches. Try another spelling, or choose the spot on the map.</li>';
+    ul.hidden = false;
+    const box = endInput(dir.field);
+    box.setAttribute('aria-expanded', 'true');
+    cur < 0 ? box.removeAttribute('aria-activedescendant') : box.setAttribute('aria-activedescendant', `dOpt${cur}`);
+    ul.children[cur]?.scrollIntoView({ block: 'nearest' });
+  };
+  const pick = async (r, k = dir.field) => {   // k: the box the result was searched for, which may no longer be the focused one
+    const my = ++dir.req[k];
+    clearTimeout(timer);
+    if (r.go === 'mine') return dirMine(k);
+    if (r.go === 'map') { dir.choose = k; ul.hidden = true; endInput(k).blur(); if (isPhone()) sizeSheet('peek'); return toast(`Tap the map where you want to ${k === 'from' ? 'start' : 'go'}`); }
+    if (dir.field === k) { seq++; ul.hidden = true; }
+    const end = r.end || await endFor(r);
+    if (my === dir.req[k] && dir.on) setEnd(k, end);
+  };
+  const find = async (text, k, best) => {   // best: Enter was pressed, so take the first match even if the other box has the focus by now
+    const my = ++seq, asked = dir.req[k], res = await search(text).catch(() => []);
+    if (!dir.on || (best ? asked !== dir.req[k] : my !== seq)) return;
+    if (best && my !== seq && !res?.length) return;
+    if (res === null) { list = start(); cur = -1; return render(); }
+    // things that can be a destination: not a constituency, police limit or sea zone; one row per place name and area
+    const seen = new Set();
+    const found = res.filter(r => !['sea', 'ac', 'pc', 'police', 'panchayat'].includes(r.l) && (r.spot || r.b || r.c) && !seen.has(`${r.n}|${r.p}|${r.l}`) && seen.add(`${r.n}|${r.p}|${r.l}`)).slice(0, 12);
+    if (best && found.length) return pick(found[0], k);
+    list = found; cur = -1;
+    render();
+  };
+  for (const k of ['from', 'to']) {
+    const input = endInput(k);
+    input.addEventListener('focus', () => { clearTimeout(timer); seq++; dir.field = k; input.select(); list = start(); cur = -1; render(); });
+    input.addEventListener('input', () => {
+      dir.field = k; clearTimeout(timer); seq++; dir.req[k]++;
+      if (!input.value) { dir[k] = null; dirChanged(false); list = start(); cur = -1; return render(); }
+      timer = setTimeout(() => find(input.value, k), 180);
+    });
+    input.addEventListener('blur', () => setTimeout(() => {   // a pressed row is handled first
+      if (document.activeElement === input) return;
+      input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant');
+      if (dir[k] && dir.on) input.value = dir[k].name;   // half-typed text never stands for a place it isn't
+      if (document.activeElement !== $('#dFrom') && document.activeElement !== $('#dTo')) ul.hidden = true;
+    }, 200));
+    input.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (!ul.hidden && list.length) { cur = Math.max(0, Math.min(list.length - 1, cur + (e.key === 'ArrowDown' ? 1 : -1))); render(); } e.preventDefault(); }
+      else if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); if (!ul.hidden && cur >= 0 && list[cur]) pick(list[cur]); else if (input.value && input.value !== dir[k]?.name) find(input.value, k, true); }
+      else if (e.key === 'Escape') { ul.hidden = true; e.stopPropagation(); }
+    });
+  }
+  ul.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') e.preventDefault(); });   // keep the box focused until the press is handled
+  ul.addEventListener('click', e => { const li = e.target.closest('li[data-i]'); if (li) pick(list[+li.dataset.i]); });
+  $('#dSwap').onclick = () => { document.activeElement?.blur(); dir.req.from++; dir.req.to++; [dir.from, dir.to] = [dir.to, dir.from]; ul.hidden = true; dirChanged(); };
+  $('#dClose').onclick = () => setDir(false);
+  $('#dirBar').addEventListener('click', e => { const b = e.target.closest('[data-by]'); if (b && dir.by !== b.dataset.by) { dir.by = b.dataset.by; dirChanged(); } });
+}
+const isPhone = () => !isWide();
+function dirMine(k) {
+  $('#dList').hidden = true; endInput(k).blur();
+  if (!navigator.geolocation) return toast('This browser can’t give your location');
+  toast('Finding your location…');
+  const my = ++dir.req[k];   // typing or picking something else meanwhile wins
+  navigator.geolocation.getCurrentPosition(p => { if (dir.on && my === dir.req[k]) setEnd(k, { name: 'My location', mine: true, ll: { lng: p.coords.longitude, lat: p.coords.latitude } }); },
+    () => toast('Couldn’t get your location. Type a place, or choose it on the map.'), { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+}
+// a tapped or dragged-to point: used at once, and named after the village or area it is in when that is known
+async function setSpot(k, ll) {
+  ll = { lng: ((ll.lng + 540) % 360) - 180, lat: ll.lat };
+  const end = { name: `${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)}`, ll };
+  setEnd(k, end);
+  const hits = await lookup(ll.lng, ll.lat).catch(() => ({})), top = ['village', 'hood', 'taluk', 'district', 'state'].find(id => hits[id]);
+  if (!top || !dir.on || (dir.from !== end && dir.to !== end)) return;
+  end.name = `Point in ${hits[top].props.name}`;
+  showEnds(); dirHash();
+  if (dir.routes && $('.d-sum')) renderDir();
+}
+function dirTap(e) {
+  if (!dir.on) return;
+  const k = dir.choose || (!dir.from ? 'from' : !dir.to ? 'to' : null);
+  if (k) return setSpot(k, e.lngLat);
+  // both ends are set: a tap on a grey line picks that route
+  const i = map.queryRenderedFeatures([[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]], { layers: ['dir_alt'] })[0]?.properties.i;
+  if (i != null) return pickRoute(i);
+  toast('Drag A or B to move it, or close Directions to look up a spot');
+}
+
+function polyline(str) {   // Google's encoded polyline format, 5 decimals: [[lng, lat], …]
+  const out = []; let i = 0, lat = 0, lng = 0;
+  const next = () => { let b, shift = 0, v = 0; do { b = str.charCodeAt(i++) - 63; v |= (b & 31) << shift; shift += 5; } while (b >= 32); return v & 1 ? ~(v >> 1) : v >> 1; };
+  while (i < str.length) { lat += next(); lng += next(); out.push([lng / 1e5, lat / 1e5]); }
+  return out;
+}
+async function findRoute() {
+  const my = ++dir.seq, { from, to, by } = dir;
+  const straight = dist([from.ll.lng, from.ll.lat], [to.ll.lng, to.ll.lat]);
+  const head = `<h2 class="sh-title">${esc(from.name)} → ${esc(to.name)}</h2>`;
+  const say = (what, more) => openSheet(`${head}<div class="warn"><b>${what}</b><small>${more}</small></div><div class="sh-sub">${fmtDist(straight)} in a straight line</div>
+    <div class="actions main"><button data-act="dir-again">Try again</button></div>`);
+  sheetSeq++;
+  openSheet(`${head}<div class="loading">Finding the way by road…</div>`);
+  if (straight < 15) return say('Both ends are the same place', 'Choose another start or destination.');
+  const long = straight > 400e3, at = e => `${e.ll.lng.toFixed(5)},${e.ll.lat.toFixed(5)}`;   // turn lists of very long routes are huge
+  const url = `${ROUTER}/routed-${by}/route/v1/driving/${at(from)};${at(to)}?geometries=polyline&overview=${long ? 'simplified' : 'full'}&steps=${!long}&alternatives=${!long}`;
+  let j = dirCache.get(url);
+  try {
+    if (!j) {
+      const wait = dirLast + 1100 - Date.now();
+      if (wait > 0) await new Promise(r => setTimeout(r, wait));
+      if (my !== dir.seq) return;
+      dirLast = Date.now();
+      const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 25000);
+      const r = await fetch(url, { signal: stop.signal }).finally(() => clearTimeout(timer));
+      j = await r.json().catch(() => null);
+      if (!j || (!r.ok && j.code !== 'NoRoute' && j.code !== 'NoSegment')) throw new Error(`route ${r.status}`);
+      if (dirCache.size > 20) dirCache.delete(dirCache.keys().next().value);
+      dirCache.set(url, j);
+    }
+  } catch (e) {
+    console.warn('route', e);
+    if (my === dir.seq) say('Couldn’t get the route', navigator.onLine === false ? 'You are offline. Directions need a connection.' : 'The free route service didn’t answer. Wait a moment, then try again.');
+    return;
+  }
+  if (my !== dir.seq) return;
+  if (j.code !== 'Ok' || !j.routes?.length) return say('No road route found', 'There may be water, a closed border or an unmapped road between these two places.');
+  dir.routes = j.routes.map(r => ({ km: r.distance, sec: r.duration, line: polyline(r.geometry), via: r.legs.map(l => l.summary).filter(Boolean).join(', '), steps: r.legs.flatMap(l => l.steps || []) }));
+  dir.snap = j.waypoints.map(w => w.distance); dir.pick = 0; dir.straight = straight;
+  renderDir(); drawDir(); fitRoute();
+}
+function pickRoute(i) { if (!dir.routes?.[i]) return; dir.pick = i; renderDir(); drawDir(); }
+function fitRoute() {
+  if (!map) return;
+  const b = bboxOf({ coordinates: dir.routes.flatMap(r => r.line) }), a = freeArea();
+  const pad = { top: a.top + 30, left: a.left + 14, right: innerWidth - a.right + 10, bottom: innerHeight - a.bottom + 14 };
+  if (pad.top + pad.bottom > innerHeight - 60 || pad.left + pad.right > innerWidth - 60) Object.assign(pad, { top: 20, left: 20, right: 20, bottom: 20 });
+  map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: pad, maxZoom: 16, duration: 800 });
+}
+function drawDir() {   // the lines, and A and B, which can be dragged
+  const src = map?.getSource('dir');
+  if (src) src.setData({ type: 'FeatureCollection', features: (dir.routes || []).map((r, i) => ({ type: 'Feature', properties: { i, on: i === dir.pick }, geometry: { type: 'LineString', coordinates: r.line } })) });
+  dir.marks.forEach(m => m.remove()); dir.marks = [];
+  if (!map || !dir.on) return;
+  for (const [k, t] of [['from', 'A'], ['to', 'B']]) if (dir[k]) {
+    const el = Object.assign(document.createElement('div'), { className: `mark ${t.toLowerCase()}`, textContent: t, title: 'Drag to move' });
+    const m = new maplibregl.Marker({ element: el, draggable: true }).setLngLat(dir[k].ll).addTo(map);
+    el.addEventListener('click', e => e.stopPropagation());
+    m.on('dragend', () => setSpot(k, m.getLngLat()));
+    dir.marks.push(m);
+  }
+}
+function fmtTime(sec) {
+  const m = Math.max(1, Math.round(sec / 60)), h = Math.floor(m / 60);
+  return h ? `${h} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`;
+}
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+const TURN = { left: 'Turn left', right: 'Turn right', 'slight left': 'Bear left', 'slight right': 'Bear right', 'sharp left': 'Turn sharp left', 'sharp right': 'Turn sharp right', straight: 'Go straight', uturn: 'Make a U-turn' };
+const ARROW = { left: '↰', right: '↱', 'slight left': '↖', 'slight right': '↗', 'sharp left': '↙', 'sharp right': '↘', straight: '↑', uturn: '↶' };
+function stepsOf(steps, to) {   // OSRM's manoeuvres in words; ones that need no action are joined to the step before
+  const out = [];
+  for (const s of steps) {
+    const { type, modifier: mod, exit, bearing_after: brg, location } = s.maneuver;
+    const name = s.name === s.ref ? '' : s.name, road = [name, s.ref && (name ? `(${s.ref})` : s.ref)].filter(Boolean).join(' '), onto = road ? ` onto ${road}` : '';
+    const last = out[out.length - 1];
+    const boat = s.mode === 'ferry' && last?.mode !== 'ferry';
+    const quiet = last && !boat && last.mode === s.mode && (type === 'exit roundabout' || type === 'exit rotary' || type === 'notification' || (['new name', 'continue'].includes(type) && (!mod || mod === 'straight') && (!road || road === last.road)));
+    if (quiet) { last.m += s.distance; if (/^exit/.test(type) && road && !last.text.includes(' onto ')) last.text += onto; continue; }
+    let text, arrow = ARROW[mod] || '↑';
+    if (type === 'depart') { text = `Head ${COMPASS[Math.round(brg / 45) % 8]}${road ? ` on ${road}` : ''}`; arrow = '●'; }
+    else if (boat) { text = `Take the ferry${road ? `: ${road}` : ''}`; arrow = '⛴'; }
+    else if (type === 'arrive') { text = `Arrive at ${to}${mod === 'left' || mod === 'right' ? `, on the ${mod}` : ''}`; arrow = '◉'; }
+    else if (/roundabout|rotary/.test(type) && exit) { text = `At the roundabout, take exit ${exit}${onto}`; arrow = '⟳'; }
+    else if (type === 'merge') text = `Merge${/left|right/.test(mod) ? ` ${mod.replace(/^(slight|sharp) /, '')}` : ''}${onto}`;
+    else if (type === 'fork') text = `At the fork, keep ${/left/.test(mod) ? 'left' : /right/.test(mod) ? 'right' : 'straight'}${onto}`;
+    else if (type === 'on ramp') text = `Take the ramp${/left|right/.test(mod) ? ` on the ${/left/.test(mod) ? 'left' : 'right'}` : ''}${onto}`;
+    else if (type === 'off ramp') text = `Take the exit${/left|right/.test(mod) ? ` on the ${/left/.test(mod) ? 'left' : 'right'}` : ''}${onto}`;
+    else if (type === 'end of road') text = `At the end of the road, ${(TURN[mod] || 'Go on').toLowerCase()}${onto}`;
+    else if (type === 'new name' || (type === 'continue' && mod === 'straight')) text = `Go on${road ? ` along ${road}` : ''}`;
+    else text = `${TURN[mod] || 'Go on'}${onto}`;
+    out.push({ text, arrow, m: s.distance, at: location, road, mode: s.mode });
+  }
+  return out;
+}
+function renderDir() {
+  if (!dir.routes || !dir.from || !dir.to) return;
+  const r = dir.routes[dir.pick], { from, to, by } = dir, steps = stepsOf(r.steps, to.name);
+  const notes = [];
+  [from, to].forEach((e, i) => {
+    if (e.about) notes.push(`${esc(e.name)} is a ${esc(e.about)}: the route ${i ? 'ends' : 'starts'} near its middle. Drag ${i ? 'B' : 'A'} to the exact place.`);
+    else if (dir.snap[i] > 300) notes.push(`The nearest mapped road is ${fmtDist(dir.snap[i])} from ${esc(e.name)}. The route ${i ? 'ends' : 'starts'} there.`);
+  });
+  const g = e => `${e.ll.lat.toFixed(6)},${e.ll.lng.toFixed(6)}`;
+  openSheet(`<div class="d-sum"><b>${fmtTime(r.sec)}</b><span>${fmtDist(r.km)}</span></div>
+    <div class="sh-sub">${BY_NAME[by]} from ${esc(from.name)} to ${esc(to.name)}${r.via ? ` via ${esc(r.via)}` : ''} · ${fmtDist(dir.straight)} in a straight line</div>
+    ${notes.map(n => `<div class="warn">${n}</div>`).join('')}
+    ${dir.routes.length > 1 ? `<div class="d-alts" role="group" aria-label="Routes">${dir.routes.map((x, i) => `<button data-route="${i}" aria-pressed="${i === dir.pick}"><b>${fmtTime(x.sec)}</b> ${fmtDist(x.km)}<small>${esc(x.via ? `via ${x.via}` : `Route ${i + 1}`)}</small></button>`).join('')}</div>` : ''}
+    <div class="actions main"><a class="primary" href="https://www.google.com/maps/dir/?api=1&origin=${g(from)}&destination=${g(to)}&travelmode=${{ car: 'driving', bike: 'bicycling', foot: 'walking' }[by]}" target="_blank" rel="noopener">${ICON.go}Navigate in Google Maps</a>
+      <button data-act="dir-along">${ICON.doc}Places on the way</button><button data-act="share-dir">${ICON.share}Share</button></div>
+    ${steps.length ? `<h3 class="sh-h">Turn by turn</h3><ol class="steps">${steps.map(s => `<li><button data-at="${s.at.join(',')}"><i aria-hidden="true">${s.arrow}</i><span>${esc(s.text)}</span>${s.m > 0 ? `<small>${fmtDist(s.m)}</small>` : ''}</button></li>`).join('')}</ol>`
+      : '<div class="note">Turn-by-turn steps are shown for places up to 400 km apart.</div>'}
+    <div class="note">${by === 'car' ? 'Time without traffic; Indian roads often take longer. ' : ''}Check for closed roads before you go. Routes: OSRM server by FOSSGIS, © OpenStreetMap contributors · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">Fix the map</a></div>`);
+}
 
 function setVisible(id, on) {
   on ? visible.add(id) : visible.delete(id);
@@ -1907,15 +2305,18 @@ function aboutPanel() {
   const counts = BUILD.counts || {};
   const n = id => (counts[id] ? Number(counts[id]).toLocaleString('en-IN') : null);
   openPanel(`<h2>Boundary Maps</h2>
+    <label><input type="checkbox" data-big ${store.get('big', false) ? 'checked' : ''}>Larger text</label>
     <p>Borders that change as you zoom: country, state, district, taluk, gram panchayat and village. Overlays add assembly and Lok Sabha constituencies, PIN code areas, police station limits, wards of 23 Indian cities, US ZIP code areas and sea borders. Tap anywhere, on land or at sea, to see every jurisdiction for that spot and its height above sea level.</p>
     <p>Map views (Layers button) show every road with highway numbers, railways and stations worldwide, airports worldwide, rivers and lakes, and terrain with contour lines and 3D. Tap a station or airport for its details. Outside India, the sheet shows the nearest postal code.</p>
     <p>Anywhere in the world, the sheet warns about roads and bridges under construction, fords and closed roads nearby, says when a spot is inside a national park or other protected area, and gives the spot's Plus Code, UTM and MGRS grid references (and DIGIPIN in India). Search accepts any of these, or coordinates, and copes with other spellings and old names (Tumkur, Bangalore, Belgaum). <b>Trek planner</b>: with the measure tool, tap out a route or open a GPX, KML or GeoJSON file, then Profile shows its climb, an elevation profile, walking time, the villages, taluks and districts it passes through, protected areas and road warnings along it, and saves it as GPX or KML. <b>Borders in the past</b> (Layers): pick a year to see the borders of the time from OpenHistoricalMap, and tap to see what a spot belonged to then. <b>Offline</b> (Layers): save the area on screen to use its borders, roads, heights and search without a connection. <b>SOS</b> finds you by GPS and shows the local emergency numbers, with a message about where you are to send by SMS or WhatsApp.</p>
+    <p><b>Directions</b>: type a start and a destination (or choose them on the map) for the distance by road, the time and each turn, by car, cycle or on foot.</p>
     <p>Roads, railways and places come from OpenStreetMap, which volunteers keep up to date. If a road is missing, use “Add a missing road or place” in the sheet: it leaves a note on OpenStreetMap at that spot for volunteer mappers. Once someone maps it, it appears here after the next map update.</p>
     <p>${[['village', 'villages'], ['taluk', 'taluks / tehsils'], ['district', 'districts'], ['ac', 'assembly constituencies'], ['pin', 'PIN code areas']].filter(([id]) => n(id)).map(([id, t]) => `<b>${n(id)}</b> ${t}`).join(' · ')}</p>
     <h3>Data sources</h3><ul>${src}<li>Base map, roads, railways and water © OpenStreetMap contributors, OpenFreeMap</li>
       <li>Heights and terrain: Mapterhorn (Copernicus GLO-30 DEM © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA); contour lines drawn with maplibre-contour</li>
       <li>Sea depth: Mapzen terrain tiles on AWS Open Data (ETOPO1, NOAA)</li>
       <li>Road warnings and protected areas: OpenStreetMap contributors, via OpenFreeMap</li>
+      <li>Directions: OSRM route server run by FOSSGIS e.V., © OpenStreetMap contributors</li>
       <li>Emergency numbers: Google libphonenumber (Apache 2.0)</li>
       <li>Borders in the past: OpenHistoricalMap contributors (public domain, CC0)</li>
       <li>Location codes: Plus Codes (Open Location Code, Apache 2.0); DIGIPIN, India Post (Apache 2.0)</li></ul>
@@ -1995,6 +2396,12 @@ function notice(msg) { const n = $('#notice'); n.textContent = msg; n.hidden = f
 // a shared link opened in a tab that already shows the app only changes the hash: follow it
 // (the app's own hash updates use history.replaceState, which doesn't fire hashchange)
 function openFromHash(q, jump = false) {
+  if (q.from || q.to) {   // a shared route
+    const end = (v, n) => { const [lat, lng] = (v || '').split(',').map(Number); return v && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { name: n || `${lat.toFixed(5)}, ${lng.toFixed(5)}`, ll: { lng, lat } } : null; };
+    dir.by = BY_NAME[q.by] ? q.by : 'car';
+    return setDir(true, { from: end(q.from, q.fn), to: end(q.to, q.tn) });
+  }
+  if (dir.on) setDir(false);
   if (q.at) {
     const [lat, lng] = q.at.split(',').map(Number);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
@@ -2018,10 +2425,14 @@ addEventListener('hashchange', followHash);
 
 function bindEarly() {
   $('#helpBtn').onclick = () => helpSheet();
-  $('#sheetClose').onclick = () => { sheetSeq++; stopHelp(); closeSheet(); select(null); setHash({ at: null, sel: null, n: null }); };
+  $('#sheetClose').onclick = () => { if (dir.on) return setDir(false); sheetSeq++; stopHelp(); closeSheet(); select(null); setHash({ at: null, sel: null, n: null }); };
+  setupScreen(); setupSheet();
   $('#sheet').addEventListener('click', e => {
     const show = e.target.closest('[data-show]'), dl = e.target.closest('[data-dl]'), act = e.target.closest('[data-act]'), cp = e.target.closest('[data-copy]');
     if (cp) return copyText(cp.dataset.copy);
+    const rt = e.target.closest('[data-route]'), at = e.target.closest('[data-at]');
+    if (rt) return pickRoute(+rt.dataset.route);
+    if (at && map) { const c = at.dataset.at.split(',').map(Number); if (isPhone()) sizeSheet(''); setRouteAt(c); map.easeTo({ center: c, zoom: Math.max(map.getZoom(), 15), duration: 600 }); setTimeout(() => revealSpot({ lng: c[0], lat: c[1] }), 650); return; }
     if (show) {
       const [key, fid] = show.dataset.show.split(':'), id = key.split('--')[0];
       select(key, +fid);
@@ -2040,6 +2451,12 @@ function bindEarly() {
       if (a === 'save') toggleSave();
       if (a === 'help-share') shareText(helpText);
       if (a === 'help-copy') copyText(helpText, 'Copied your location');
+      if (a === 'dir') setDir(true, { to: { name: here.title, ll: here.ll }, from: null });
+      if (a === 'dir-sel' && lastRow) endFor(lastRow).then(to => setDir(true, { to, from: null }));
+      if (a === 'dir-again' && dir.from && dir.to) findRoute();
+      if (a === 'dir-back') renderDir();
+      if (a === 'dir-along' && dir.routes) { const r = dir.routes[dir.pick]; routeSheet(simplify(r.line, 5), `${dir.from.name} to ${dir.to.name}`); }
+      if (a === 'share-dir') share(`${dir.from.name} to ${dir.to.name}`);
       if (a === 'route-gpx') exportRoute('gpx');
       if (a === 'route-kml') exportRoute('kml');
     }
@@ -2047,11 +2464,30 @@ function bindEarly() {
   $('#sheet').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-show]')) e.target.click(); });
 }
 function bindUI() {
-  setupSearch();
+  setupSearch(); setupDir();
+  $('#exploreBtn').onclick = () => {   // back to the plain map; pressed there, it closes the card
+    const plain = $('#panel').hidden && !dir.on && !measuring;
+    closePanel();
+    if (measuring) setMeasure(false);
+    if (dir.on) setDir(false);
+    if (plain) $('#sheetClose').click();
+  };
+  $('#dirBtn').onclick = () => {
+    if (dir.on && $('#panel').hidden) return setDir(false);
+    if (dir.on) return closePanel();
+    const picked = !$('#sheet').hidden && $('#sheetBody [data-act="dir-sel"]');   // a place from search
+    if (picked) return picked.click();
+    setDir(true, { from: null, to: here && !$('#sheet').hidden && $('#sheetBody [data-act="dir"]') ? { name: here.title, ll: here.ll } : null });
+    endInput('from').focus();
+  };
+  $('#zoomIn').onclick = () => map?.zoomIn(); $('#zoomOut').onclick = () => map?.zoomOut();
+  $('#hint').onclick = () => { if (map) showHere(viewCenter(), { keepView: true }); };
   $('#menuBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Boundary Maps') ? aboutPanel() : closePanel());
   $('#layersBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Layers') ? layersPanel() : closePanel());
   $('#savedBtn').onclick = () => ($('#panel').hidden || !$('#panel h2')?.textContent.includes('Saved') ? savedPanel() : closePanel());
   $('#locateBtn').onclick = () => {
+    if (dir.on && !dir.from) return dirMine('from');
+    if (dir.on) return navigator.geolocation?.getCurrentPosition(p => map?.easeTo({ center: [p.coords.longitude, p.coords.latitude], zoom: Math.max(map.getZoom(), 13) }), () => toast('Couldn’t get your location'), { enableHighAccuracy: true, timeout: 15000 });   // shown on the map only: the route stays
     if (measuring) setMeasure(false);
     if (geo) return geo.trigger();
     navigator.geolocation.getCurrentPosition(p => showHere({ lng: p.coords.longitude, lat: p.coords.latitude }, { mine: true }),
@@ -2091,6 +2527,7 @@ function bindUI() {
   });
   $('#panel').addEventListener('change', async e => {
     const t = e.target;
+    if ('big' in t.dataset) { store.set('big', t.checked); document.body.classList.toggle('big', t.checked); }
     if (t.dataset.layer) setVisible(t.dataset.layer, t.checked);
     if (t.dataset.view) { await setView(t.dataset.view, t.checked); if (t.dataset.view === '3d' && !$('#panel').hidden) layersPanel(); }
     if (t.name === 'base' && map) { base = t.value; store.set('base', base); await restyle(); }

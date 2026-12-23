@@ -41,7 +41,12 @@
 - [x] Names in the local language for Indian states, districts, taluks and villages, in the sheet and in search (#6)
 - [x] Neighbourhoods and city districts worldwide (#15)
 
+## v1.6 (December 2026)
+- [x] Tabs (Explore, Directions, Layers, Measure, Saved) that stay on screen at any page zoom, screen size and in "desktop site"; draggable card; place chip; pin; larger text
+- [x] Directions from A to B: drive, cycle, walk; other routes; turns; places on the way; links
+
 ## Next (each is a GitHub issue)
+0. **Streets, shops and addresses in From / To**: needs a geocoder whose terms allow it (Photon and Nominatim could not be tested yet)
 1. **Accounts and sync** (#10): needs the owner's Supabase project.
 2. **Karnataka hoblis** (#2) and **census-year districts** (#28): need permission from K-GIS and India State Stories.
 3. **Villages of Arunachal Pradesh, Meghalaya, Manipur and Nagaland** (#5): the open sources cover 0 to 24% of the land.
