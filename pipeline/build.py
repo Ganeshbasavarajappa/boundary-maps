@@ -445,6 +445,8 @@ def build_ward(args):
         try:
             f = fetch("ward_" + path.replace("/", "_"), f"{WARDS}/{path}")
             w = clean(gpd.read_file(f, engine="pyogrio", on_invalid="ignore"))
+            if np.abs(w.total_bounds).max() > 360:   # Kanpur's file is in Web Mercator metres without saying so
+                w = w.set_crs(3857, allow_override=True).to_crs(4326)
             blank = pd.Series("", index=w.index)
             names, nos = w[ncol].map(tidy) if ncol else blank, w[kcol].astype(str) if kcol else blank
             labels = [ward_label(n, k) for n, k in zip(names, nos)]
