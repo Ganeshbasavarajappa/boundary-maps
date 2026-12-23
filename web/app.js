@@ -2011,7 +2011,7 @@ function setDir(on, ends = {}) {
   dir.on = on; dir.choose = null; dir.req.from++; dir.req.to++;   // answers still on their way (GPS, searches) are for the old ends
   $('#dirBar').hidden = !on; $('#top').hidden = on; $('#dList').hidden = true;
   if (on) {
-    closePanel(); $('#results').hidden = true;
+    closePanel(); $('#results').hidden = $('#notice').hidden = true;   // a notice would cover the To box
     if (!was) { sheetSeq++; closeSheet(); select(null); setHash({ at: null, sel: null, n: null, poi: null }); }
     Object.assign(dir, ends);
     dirChanged();
